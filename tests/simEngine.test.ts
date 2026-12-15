@@ -60,7 +60,8 @@ function junctionCollisions(e: TrafficEngine, g: RoadGraph): number {
  *  - nobody drives faster than its limit allows.
  */
 function run(g: RoadGraph, seconds: number, density = 1, seed = 7) {
-  const e = new TrafficEngine(g, { seed, density });
+  // A set flow, whatever the queues: these check junction behaviour, not demand.
+  const e = new TrafficEngine(g, { seed, density, respondToDelay: false });
   e.populate();
   const report = { overlaps: 0, conflicts: 0, redRuns: 0, speeding: 0, maxVehicles: 0, bad: 0 };
   const onPathBefore = new Set<number>();

@@ -77,7 +77,8 @@ state of every system after Phase 4, see [SYSTEMS_OVERVIEW.md](SYSTEMS_OVERVIEW.
 - [x] Junction controls: prohibited turns, visible traffic lights, editable
       signal timings
 - [x] Performance pass (design editing and simulation), behaviour unchanged
-- [ ] Traffic settles to a steady state on long runs over large areas (see
+- [x] Traffic settles to a steady state on long runs over large areas: routes
+      follow measured queues and fewer trips are made into a jam (see
       SYSTEMS_OVERVIEW.md, "Traffic health")
 - [ ] Demand from the map itself (buildings, land use) with peak / off-peak
       profiles; optionally calibrated with DfT counts and ONS population
@@ -100,6 +101,4 @@ state of every system after Phase 4, see [SYSTEMS_OVERVIEW.md](SYSTEMS_OVERVIEW.
 - Import an existing OSM road as an editable custom road
 - Measurements: lengths, areas, curve radii vs. design speed checks
 
-## Phase 8 – 3D
-- Three.js view (MapLibre custom layer) using the same road model
-- Terrain (DEM) and vertical alignment (gradients, bridges, tunnels)
+The app stays a 2D map: a 3D view is not planned.

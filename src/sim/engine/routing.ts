@@ -4,11 +4,15 @@
  * A route is a list of link ids; consecutive links are joined by at least one
  * connector path at their shared node. Costs are free-flow travel times plus
  * small penalties for turning and for junction control, so drivers prefer
- * main roads and avoid needless turns, as real drivers do.
+ * main roads and avoid needless turns, as real drivers do. The time on each
+ * link can be replaced by what traffic actually takes (`setTimes`), so
+ * drivers avoid queues; emergency routing (`routeAny`, `timesTo`) always
+ * uses normal speeds, since blue lights get through.
  */
 import type { RoadGraph } from '../network/types';
 
-interface Edge { link: number; cost: number }
+/** A move onto `link`: its cost is `pen` (the junction movement and penalties) plus the time on `link`. */
+interface Edge { link: number; pen: number }
 
 /** Shortest-time tree towards one destination: cost to reach it and the next link to take. */
 interface Tree { dist: Float64Array; next: Int32Array }
@@ -28,16 +32,24 @@ export class Router {
    * set of destinations, so a handful of trees covers a whole city.
    */
   private trees = new Map<number, Tree>();
+  /** Time to drive each link at normal speeds (s). */
+  readonly freeTime: Float64Array;
+  /** Time each link takes now (s): normal speeds until `setTimes`. */
+  private time: Float64Array;
+  /** Goes up each time the link times change (routes planned before may no longer be best). */
+  version = 0;
 
   constructor(private graph: RoadGraph, pathSpeed: (path: number) => number) {
     const { links, paths, nodes } = graph;
+    this.freeTime = Float64Array.from(links, (B) => B.length / Math.max(1, B.speed));
+    this.time = this.freeTime;
     this.succ = links.map((A) => {
       const best = new Map<number, number>();
       for (const pi of A.paths) {
         const p = paths[pi];
-        const B = links[p.to];
         const node = nodes[p.node];
-        let cost = p.length / Math.max(1, pathSpeed(pi)) + B.length / Math.max(1, B.speed);
+        const B = links[p.to];
+        let cost = p.length / Math.max(1, pathSpeed(pi));
         if (p.turn === 'right') cost += 6;
         else if (p.turn === 'left') cost += 2;
         if (node.control === 'signals') cost += 10;
@@ -46,10 +58,33 @@ export class Router {
         if (!A.ring && !B.ring && hairpin(A.line, B.line)) cost += 90;
         if (cost < (best.get(p.to) ?? Infinity)) best.set(p.to, cost);
       }
-      return [...best].map(([link, cost]) => ({ link, cost }));
+      return [...best].map(([link, pen]) => ({ link, pen }));
     });
     this.pred = links.map(() => []);
-    this.succ.forEach((out, a) => { for (const { link, cost } of out) this.pred[link].push({ link: a, cost }); });
+    this.succ.forEach((out, a) => { for (const { link, pen } of out) this.pred[link].push({ link: a, pen }); });
+  }
+
+  /** Use these link times (s, one per link) for routing from now on; cached routes are thrown away. */
+  setTimes(times: Float64Array): void {
+    this.time = times;
+    this.trees.clear();
+    this.version++;
+  }
+
+  /**
+   * Time (s) to drive a route from the start of `route[i]` to its end,
+   * with the current link times (`live`) or at normal speeds.
+   */
+  routeTime(route: number[], i = 0, live = true): number {
+    const t = live ? this.time : this.freeTime;
+    let sum = t[route[i]];
+    for (let k = i; k + 1 < route.length; k++) {
+      const b = route[k + 1];
+      let pen = Infinity;
+      for (const e of this.succ[route[k]]) if (e.link === b) { pen = e.pen; break; }
+      sum += pen + t[b];
+    }
+    return sum;
   }
 
   /** Mark links closed (or open again); cached routes are thrown away. */
@@ -79,8 +114,9 @@ export class Router {
       if (d > dist[b]) continue;
       // A closed link can't be entered, so nothing reaches the destination through it.
       if (this.closed.has(b)) continue;
-      for (const { link: a, cost } of this.pred[b]) {
-        const nd = d + cost;
+      const tb = d + this.time[b];
+      for (const { link: a, pen } of this.pred[b]) {
+        const nd = tb + pen;
         if (nd < dist[a]) { dist[a] = nd; next[a] = b; heap.push(a, nd); }
       }
     }
@@ -103,15 +139,16 @@ export class Router {
     while (heap.size) {
       const [b, d] = heap.pop();
       if (d > dist[b]) continue;
-      for (const { link: a, cost } of this.pred[b]) {
-        const nd = d + cost;
+      const tb = d + this.freeTime[b];
+      for (const { link: a, pen } of this.pred[b]) {
+        const nd = tb + pen;
         if (nd < dist[a]) { dist[a] = nd; heap.push(a, nd); }
       }
     }
     return dist;
   }
 
-  /** Travel time (s) from the end of `from` to the end of `to`, or Infinity. */
+  /** Travel time (s, current link times) from the end of `from` to the end of `to`, or Infinity. */
   cost(from: number, to: number): number { return from === to ? 0 : this.tree(to).dist[from]; }
 
   /**
@@ -125,13 +162,17 @@ export class Router {
     const dist = new Float64Array(n).fill(Infinity);
     const prev = new Int32Array(n).fill(-1);
     const heap = new MinHeap();
-    for (const { link, cost } of this.succ[from]) if (cost < dist[link]) { dist[link] = cost; prev[link] = from; heap.push(link, cost); }
+    const ff = this.freeTime;
+    for (const { link, pen } of this.succ[from]) {
+      const cost = pen + ff[link];
+      if (cost < dist[link]) { dist[link] = cost; prev[link] = from; heap.push(link, cost); }
+    }
     while (heap.size) {
       const [a, d] = heap.pop();
       if (d > dist[a]) continue;
       if (a === to) break;
-      for (const { link: b, cost } of this.succ[a]) {
-        const nd = d + cost;
+      for (const { link: b, pen } of this.succ[a]) {
+        const nd = d + pen + ff[b];
         if (nd < dist[b]) { dist[b] = nd; prev[b] = a; heap.push(b, nd); }
       }
     }

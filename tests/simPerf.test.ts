@@ -50,7 +50,7 @@ function reference(e: TrafficEngine, v: Vehicle): [number, number, number] {
 describe('engine speed-ups', () => {
   it('lane-change bookkeeping stays exact and the fast pose matches the geometry, bit for bit', () => {
     const g = buildRoadGraph({ origin: O, bounds: BOUNDS, osmRoads: [], doc });
-    const e = new TrafficEngine(g, { seed: 4, density: 2 });
+    const e = new TrafficEngine(g, { seed: 4, density: 2, respondToDelay: false });
     e.populate();
     let checked = 0, wrongPose = 0;
     for (let k = 0; k < 2500; k++) {

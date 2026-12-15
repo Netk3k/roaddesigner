@@ -1,8 +1,8 @@
 # RoadDesigner – Architecture
 
 RoadDesigner is a browser-based tool for designing custom road networks over
-real-world geography. Phase 1 targets desktop browsers; the code is organised
-so that the domain model can later drive a Three.js 3D renderer.
+real-world geography, viewed as a 2D map in desktop browsers. A 3D view is
+not planned.
 
 ## Stack
 
@@ -204,14 +204,6 @@ and pushes the old one onto the history stack. Rapid edits of the same field
 data from the map first (e.g. fetching a whole real road) gather it, then
 commit a single change.
 
-### Path to 3D (Three.js)
-
-The core model is renderer-agnostic and uses WGS84 coordinates. A Three.js
-view can either run as a MapLibre custom layer (sharing the camera) or as a
-standalone scene using the same local metric projection from
-`core/geometry/projection.ts`. Elevation can be added as an optional third
-coordinate on control points.
-
 ### Live traffic (Phase 4)
 
 Traffic is a separate, optional feature that only *reads* the design. See
@@ -337,6 +329,28 @@ the router charges hairpin movements heavily. Joining a roundabout or a main
 road, drivers judge the gap with the traffic's real pace into the shared lane
 (slowing for the roundabout), and ignore traffic that still has to give way at
 an earlier entry itself.
+
+**Steady state: route choice and demand follow the queues.** Entry flow is set
+per road end from its class and lanes, so on a large area it can be more than
+the junctions inside can pass; with fixed demand the surplus would pile up until
+the whole area locked. Two feedbacks stop that, as in real life:
+
+* *Drivers follow the time roads take now.* The engine counts the vehicles on
+  each link once a second and those leaving it, and every 30 s works out each
+  link's time from them (Little's law: vehicles on it ÷ the rate they leave,
+  with a two-minute memory; at least the speed-limit time, at most ten minutes
+  more). `Router.setTimes` swaps those in for the normal-speed link times and
+  throws away the cached trees. New trips route round queues, and when the times
+  change half the drivers already on the road look again as they reach their
+  next link, switching only to a way that saves at least 30 s and a fifth of
+  what is left. Emergency routing (`routeAny`, `timesTo`) keeps normal speeds.
+* *Fewer people set off into a jam.* A new trip's queueing delay is the time on
+  its links beyond normal driving (speed-limit time plus 6 s a link for slowing
+  and pulling away). A trip that would take r times as long as normal is made
+  with chance r⁻³; the rest are counted as `deterred` (they go later or another
+  way). Busy pinch points then carry what they can and the area holds a steady
+  number of vehicles. `EngineOptions.respondToDelay: false` keeps demand fixed,
+  which the junction tests use to load a junction at a set flow.
 
 Vehicles are drawn by two instances of the vehicle layer. The graph builder
 marks where each link runs over a bridge or through a tunnel (`SimLink.levels`,

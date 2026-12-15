@@ -61,6 +61,9 @@ Rules that keep the simulation separate from road editing:
   phases, roundabout entry giving way to circulating traffic.
 * Shortest-time routing over the graph; vehicles enter at the edge of the
   simulated area and at road ends, and leave at their destination.
+* Routing follows measured link times (queues included), drivers on the way
+  switch to a clearly quicker route, and fewer trips are made into a jam, so
+  traffic settles to a steady state instead of locking up.
 * Vehicle types: car, van, bus, lorry (true-size, class-dependent mix).
 
 ### Visualisation levels

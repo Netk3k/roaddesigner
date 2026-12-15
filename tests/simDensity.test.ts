@@ -53,7 +53,7 @@ describe('traffic density levels', () => {
   it('an overloaded signal junction: queues on the approaches go red / dark red, roads away stay clear', () => {
     const g = build(doc([road('a', [[-800, 0], [800, 0]], 'a-primary'), road('b', [[0, -800], [0, 800]], 'a-primary')],
       [junction('j', 0, 0, { control: 'signals' })]));
-    const e = new TrafficEngine(g, { seed: 3, density: 3 });
+    const e = new TrafficEngine(g, { seed: 3, density: 3, respondToDelay: false });
     e.populate();
     const t = new DensityTracker(g);
     simulate(e, t, 300);
@@ -71,7 +71,7 @@ describe('traffic density levels', () => {
 
   it('at a busy priority junction the side road queues to give way', () => {
     const g = build(doc([road('main', [[-800, 0], [800, 0]], 'a-primary'), road('side', [[0, -800], [0, 0]], 'b-road')], [junction('j', 0, 0)]));
-    const e = new TrafficEngine(g, { seed: 3, density: 3 });
+    const e = new TrafficEngine(g, { seed: 3, density: 3, respondToDelay: false });
     e.populate();
     const t = new DensityTracker(g);
     simulate(e, t, 300);

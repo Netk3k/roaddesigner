@@ -15,14 +15,13 @@ do next. Measurements are from this review unless marked otherwise.
 | Type check | clean |
 | Dependencies | 6 runtime; `npm audit`: 0 vulnerabilities; all within a patch release of latest |
 | Bundle | 1.5 MB app script (mostly MapLibre) + 0.5 MB MapLibre worker + 0.17 MB traffic worker |
-| Simulation speed | 10 simulated minutes on 9 real z14 tiles: 10.6 s (normal, ~3,000 vehicles), 19.4 s (rush hour, ~5,700) |
-| Version control | **Only Phase 1 is committed; everything since is uncommitted, with no remote** (see Risks) |
+| Simulation speed | 30 simulated minutes on 9 real z14 tiles: 28 s (normal, ~1,700 vehicles), 54 s (rush hour, ~3,400) |
+| Version control | Committed and pushed to a private GitHub repository |
 
 Overall: the design tools and rendering are solid and well covered. The traffic
 simulation is detailed and safe (no collisions or red-light running in any
-test), but it **does not reach a steady state on large areas over long runs**:
-traffic slowly locks up (see Traffic health). That is the most important thing
-to fix next.
+test). Traffic used to lock up on large areas over long runs; it now settles
+to a steady state (see Traffic health).
 
 ## 1. Map and base data
 
@@ -135,37 +134,40 @@ binary buffer. All vehicles are drawn in one WebGL call. The congestion
 overlay colours each direction of each road, and the view switches between
 vehicles and density lines with zoom.
 
-### Traffic health (measured in this review)
+### Traffic health
 30 simulated minutes on the same 9 real tiles (3 tiles across; the app
-simulates up to 3.5 across when showing vehicles):
+simulates up to 3.5 across when showing vehicles).
 
-| Density | Vehicles at end | Arrived | Removed as stuck | Mean speed | Stationary |
-|---|---|---|---|---|---|
-| Normal | 5,999 (cap 6,000) | 4,047 | 1,290 (13 % of those entering) | 8.2 mph | 51 % |
-| Rush hour | 6,000 (cap) | 4,127 | 2,042 (21 %) | 5.6 mph | 59 % |
+**When first measured in this review** the area locked up: vehicles entered
+faster than the network let them leave (about 6 a second in, 2–4 out), so the
+number on the road rose the whole time until it hit the 6,000 cap. Entry flow is
+set per boundary road from its class and lane count, and the busiest junctions
+(trunk-road merges where four lanes become two, a three-lane motorway narrowing
+into a two-lane trunk road, and give-ways onto trunk roads) can't pass that much.
+With demand fixed and routes chosen on normal speeds, nothing pushed back.
 
-Sampled every 5 minutes at normal density, the number on the road rises the
-whole time (2,088 → 3,022 → 3,841 → 4,659 → 5,376 → 5,999): vehicles enter
-faster than the network lets them leave. The queues are mostly on main roads
-behind ordinary junctions where real roads are cut into short pieces, and a
-few real roundabouts are jammed from the fifth minute on and stay jammed.
-"Normal" traffic should settle to a steady state instead.
+**Fixed** (see ARCHITECTURE, "Steady state"): routing now follows the time
+links actually take, queues included; half the drivers already on the road
+look again when that changes and switch to a clearly quicker way; and fewer
+people set off on a trip that is badly delayed. Results:
 
-Likely causes, to confirm when fixing:
-1. **Demand is not tied to capacity.** Entry flow is set per boundary road
-   from its class and lane count, independent of what the junctions inside
-   can carry.
-2. **Spill-back locks junctions.** Once a queue reaches back across a
-   junction, crossing traffic waits on it and the jam spreads; nothing
-   unlocks a circular wait (most visible at small real roundabouts).
-3. **Stuck vehicles are removed only after a long wait,** so a jam holds for
-   minutes before it eases.
+| Density | Vehicles at end | Arrived | Removed as stuck | Trips put off | Mean speed | Stationary |
+|---|---|---|---|---|---|---|
+| Normal, before | 5,999 (cap 6,000) | 4,047 | 1,290 | – | 8.2 mph | 51 % |
+| Normal, after | 1,705 | 6,255 | 185 | 5,299 | 21.6 mph | 18 % |
+| Rush hour, before | 6,000 (cap) | 4,127 | 2,042 | – | 5.6 mph | 59 % |
+| Rush hour, after | 3,390 | 7,291 | 685 | 15,619 | 14.8 mph | 31 % |
 
-Smaller areas and shorter runs (what the e2e tests and most playtesting use)
-don't show it, which is why it hasn't come up.
+The number on the road now levels off: at normal density it holds at about
+1,700–1,850 from the ninth minute; over 90 minutes of rush hour it swings
+between about 3,000 and 3,500 with no upward trend. More trips finish than
+before (+55 % at normal density) because the network is no longer clogged. The
+trips put off show that this area's demand is above what its unsignalled real
+junctions can carry; trips from buildings with proper peak profiles (#30), and
+signals at big real junctions, would let more of it through.
 
 ### Known issues (traffic)
-- **Gridlock on long runs over large areas** (above). High.
+- ~~Gridlock on long runs over large areas~~: fixed (above).
 - Vehicles at slip-road give-way lines on very short links can overlap the
   main lane visually. Low.
 - Roundabout entry joints: some vehicles turn right, then swing left round
@@ -220,11 +222,9 @@ access (reading the vehicle ahead), not arithmetic.
 
 ## 10. Risks
 
-1. **No version control since Phase 1.** All of Phases 2–4 exist only in this
-   working copy and the zips. One lost container or a bad edit can't be
-   rolled back. Commit now and push to a private GitHub repository.
-2. **Traffic lock-up on long runs** (section 6). It undermines what the
-   simulation is for: judging whether a design copes.
+1. ~~No version control since Phase 1~~: done, pushed to a private GitHub
+   repository.
+2. ~~Traffic lock-up on long runs~~: fixed (section 6).
 3. **Large core files.** `sim/engine/engine.ts` is 2,586 lines and
    `sim/events/manager.ts` 1,014. They are well commented and tested, but
    splitting the engine (junction entry, lane changing, signals, event hooks)
@@ -250,14 +250,8 @@ access (reading the vehicle ahead), not arithmetic.
 
 In order:
 
-1. **Commit the work and push it to a private repository** (minutes; removes
-   the biggest risk).
-2. **Fix the traffic lock-up.** Tie entry flow to what the network can
-   carry, stop vehicles from entering a junction they can't clear (already
-   done for crossings; extend it to merges and short links), and resolve
-   circular waits at small roundabouts. Use the 30-minute health run above as
-   the test: the number on the road should level off, and few should be
-   removed as stuck.
+1. ~~Commit the work and push it to a private repository~~: done.
+2. ~~Fix the traffic lock-up~~: done (section 6).
 3. **Roundabout fixes**: entry joints (#33), then joining every road through
    them (#22).
 4. **Real-road upgrades and one-way tools** (#24, #23), which players will

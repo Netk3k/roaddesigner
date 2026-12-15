@@ -28,6 +28,18 @@ const LAT_ACCEL = 2.5; // comfortable sideways acceleration on bends, m/s²
 /** Most road ends that traffic is routed to (keeps routing fast in big areas). */
 const MAX_DESTINATIONS = 48;
 const STUCK_LIMIT = 90; // s at a standstill before a vehicle is taken out (gridlock breaker)
+/** How often (s) the time each link takes is measured again and routes follow it. */
+const LINK_TIME_EVERY = 30;
+/** Link times weigh the last couple of minutes most (s). */
+const LINK_TIME_MEMORY = 120;
+/** Longest delay (s) a link is reckoned to add, however jammed. */
+const LINK_DELAY_MAX = 600;
+/** Share of drivers who look for a quicker way when the link times change. */
+const REPLAN_SHARE = 0.5;
+/** How strongly delay puts people off a trip: a trip that takes r times as long is made with chance r^−this. */
+const DELAY_ELASTICITY = 3;
+/** Time (s) on a link beyond its speed-limit time that is just normal driving (slowing for the junction, pulling away), not delay. */
+const DELAY_SLACK = 6;
 const GREEN = 0, AMBER = 1, RED = 2, NO_SIGNAL = -1;
 /** Numbers per event speed zone: from, to, speed, owner, sideways shift m. */
 const ZONE = 5;
@@ -110,6 +122,8 @@ export interface Vehicle {
    */
   trip: number;
   arriveAt: number;
+  /** The router's link-time version when its route was last chosen or checked. */
+  routeVer: number;
 }
 
 /** A scenario vehicle that reached its destination (or was lost on the way: `arrived` false). */
@@ -147,6 +161,12 @@ export interface EngineOptions {
   seed?: number;
   /** Traffic density multiplier: 1 = normal, 0.3 = quiet, 2.5 = very busy. */
   density?: number;
+  /**
+   * People respond to delay (default true): fewer set off into a jam. Off,
+   * demand stays fixed whatever the queues (for testing what a junction can
+   * pass at a set flow).
+   */
+  respondToDelay?: boolean;
 }
 
 export interface LinkStats {
@@ -173,8 +193,11 @@ export class TrafficEngine {
   readonly router: Router;
   time = 0;
   density: number;
+  /** Fewer trips are made when the way is badly delayed (see EngineOptions). */
+  respondToDelay: boolean;
   readonly vehicles: Vehicle[] = [];
-  readonly counters = { spawned: 0, arrived: 0, removedStuck: 0, laneChanges: 0 };
+  /** `deterred`: trips not made because the way was badly delayed (people set off later or go another way). */
+  readonly counters = { spawned: 0, arrived: 0, removedStuck: 0, laneChanges: 0, deterred: 0 };
   /** Scenario journeys that ended since they were last taken (`takeTripEnds`). */
   private tripEnds: TripEnd[] = [];
 
@@ -223,6 +246,20 @@ export class TrafficEngine {
   private exitW: Float64Array;
   private exitTotal = 0;
   private spawnBudget = 0;
+  /**
+   * Measured link times: vehicles on each link (summed once a second) and
+   * vehicles leaving it, since the last measurement; their running means
+   * (vehicles, vehicles/s); and the time each link takes (Little's law:
+   * vehicles on it ÷ the rate they leave), which the router follows.
+   */
+  private occSum: Float64Array;
+  private outCount: Float64Array;
+  private occSamples = 0;
+  private stepNo = 0;
+  private linkN: Float64Array;
+  private linkRate: Float64Array;
+  private linkTime: Float64Array;
+  private nextLinkTimes = LINK_TIME_EVERY;
   /** Mean free-flow trip time through the area, s. */
   private meanTrip = 0;
   private remainder = 0;
@@ -245,6 +282,7 @@ export class TrafficEngine {
     this.graph = graph;
     this.rnd = createRandom(opts.seed ?? 1);
     this.density = opts.density ?? 1;
+    this.respondToDelay = opts.respondToDelay ?? true;
     const { links, paths, nodes } = graph;
 
     // Tracks: one per lane of every link, then one per connector path.
@@ -359,6 +397,11 @@ export class TrafficEngine {
     this.exitTotal = this.exitW.reduce((a, b) => a + b, 0);
 
     this.router = new Router(graph, (p) => this.pathSpeed[p]);
+    this.occSum = new Float64Array(links.length);
+    this.outCount = new Float64Array(links.length);
+    this.linkN = new Float64Array(links.length);
+    this.linkRate = new Float64Array(links.length);
+    this.linkTime = Float64Array.from(this.router.freeTime);
     // Typical free-flow trip time (how long a vehicle spends in the area).
     let sum = 0, n = 0;
     for (let k = 0; k < 120 && n < 60; k++) {
@@ -491,6 +534,7 @@ export class TrafficEngine {
     }
     for (const v of done) this.remove(v);
     this.sortTracks();
+    if (++this.stepNo % 10 === 0) this.sampleLinks();
 
     // 3. Lane changes (each vehicle looks every half second or so).
     for (let i = 0; i < V.length; i++) {
@@ -507,6 +551,56 @@ export class TrafficEngine {
       let attempts = 0;
       while (this.spawnBudget >= 1 && attempts < 12) { this.spawnBudget -= 1; attempts++; this.spawn(); }
     } else this.spawnBudget = 0;
+  }
+
+  /** Count the vehicles on each link (once a second); every LINK_TIME_EVERY s, work out link times for the router. */
+  private sampleLinks(): void {
+    const occ = this.occSum;
+    for (const v of this.vehicles) if (!v.onPath) occ[v.link]++;
+    this.occSamples++;
+    if (this.time < this.nextLinkTimes) return;
+    this.nextLinkTimes = this.time + LINK_TIME_EVERY;
+    const keep = Math.exp(-LINK_TIME_EVERY / LINK_TIME_MEMORY), add = 1 - keep;
+    const free = this.router.freeTime, N = this.linkN, R = this.linkRate, out = this.outCount;
+    const T = new Float64Array(free.length);
+    for (let l = 0; l < T.length; l++) {
+      N[l] = N[l] * keep + add * (occ[l] / this.occSamples);
+      R[l] = R[l] * keep + add * (out[l] / LINK_TIME_EVERY);
+      // Too little traffic to tell (under half a vehicle on it on average): normal speeds.
+      const n = N[l];
+      T[l] = n < 0.5 ? free[l] : Math.min(free[l] + LINK_DELAY_MAX, Math.max(free[l], n / Math.max(R[l], 1e-6)));
+    }
+    occ.fill(0); out.fill(0); this.occSamples = 0;
+    this.linkTime = T;
+    this.router.setTimes(T);
+  }
+
+  /** Queueing delay (s) along a route now: time on its links beyond normal driving. */
+  private routeDelay(route: number[]): number {
+    const T = this.linkTime, free = this.router.freeTime;
+    let d = 0;
+    for (const l of route) { const x = T[l] - free[l] - DELAY_SLACK; if (x > 0) d += x; }
+    return d;
+  }
+
+  /** Time (s) each link takes at the moment, as measured (normal speeds until traffic has run a while). */
+  linkTimes(): Float64Array { return this.linkTime; }
+
+  /**
+   * The link times have changed since this ordinary driver's route was
+   * chosen: some look for a way round a queue, and take it when it is
+   * clearly quicker (not to swap one queue for another on a whim).
+   */
+  private replan(v: Vehicle): void {
+    v.routeVer = this.router.version;
+    if (v.siren || v.flee || v.chase || v.trip || v.dest >= 0 || v.held || v.look) return;
+    const dest = v.route[v.route.length - 1];
+    if (v.link === dest || this.rnd() >= REPLAN_SHARE) return;
+    const alt = this.router.route(v.link, dest);
+    if (!alt || alt.length === v.route.length - v.ri && alt.every((l, k) => l === v.route[v.ri + k])) return;
+    const now = this.router.routeTime(v.route, v.ri), then = this.router.routeTime(alt);
+    if (now - then < Math.max(30, 0.2 * now) || this.turnsBack(alt, 0)) return;
+    v.route = [...v.route.slice(0, v.ri), ...alt];
   }
 
   /** Vehicles entering per second (all road ends together). */
@@ -1051,7 +1145,7 @@ export class TrafficEngine {
         if (v.held) { v.s = this.trackLen[v.track] - 0.01; v.v = 0; return false; }
         if (v.next < 0) {
           if (v.dest >= 0) { v.s = this.trackLen[v.track] - 0.01; v.v = 0; v.reached = true; return false; }
-          if (v.ri >= v.route.length - 1) { if (!v.look) this.counters.arrived++; return true; }
+          if (v.ri >= v.route.length - 1) { if (!v.look) this.counters.arrived++; this.outCount[v.link]++; return true; }
           v.s = this.trackLen[v.track]; v.v = 0; return false;
         }
         if (!v.committed) {
@@ -1059,6 +1153,7 @@ export class TrafficEngine {
           this.commit(v);
         }
         this.pathReserve[v.next]--;
+        this.outCount[v.link]++;
         v.committed = false;
         // Out overtaking: carries on over a junction it can go straight over on the major road.
         if (v.out && !this.passThrough(v.next)) { v.out = 0; v.outAbort = false; v.shiftTo = 0; }
@@ -1076,6 +1171,7 @@ export class TrafficEngine {
         v.ri++;
         if (v.route[v.ri] !== P.to) { v.route = [...v.route.slice(0, v.ri), P.to]; } // re-routed on the way
         if (v.out) v.shiftTo = -this.graph.links[P.to].spec.width / 2;
+        if (v.routeVer !== this.router.version) this.replan(v);
         this.planNext(v);
         if (v.next < 0 && v.ri < v.route.length - 1) this.reroute(v, false);
       }
@@ -1811,6 +1907,13 @@ export class TrafficEngine {
   private spawn(): Vehicle | null {
     const r = this.newRoute();
     if (!r) return null;
+    // Fewer people set off into a jam: the slower the way is now than
+    // normal, the less likely the trip is made (until the queue eases).
+    if (this.respondToDelay && this.router.version) {
+      const delay = this.routeDelay(r.route);
+      const slow = delay > 0 ? 1 + delay / this.router.routeTime(r.route, 0, false) : 1;
+      if (slow > 1 && this.rnd() > slow ** -DELAY_ELASTICITY) { this.counters.deterred++; return null; }
+    }
     const link = this.graph.links[r.route[0]];
     const lane = Math.floor(this.rnd() * link.lanes);
     const v = this.placeVehicle(r.kind, r.route, 0, lane, 0, 0.75);
@@ -1849,6 +1952,7 @@ export class TrafficEngine {
       held: 0, look: null, skew: 0, nudge: 0,
       siren: false, dest: -1, reached: false, yieldTo: 0, yieldUntil: 0, yieldSpeed: 0, shift: 0, shiftTo: 0,
       flee: false, chase: false, out: 0, outAbort: false, stopGap: Infinity, stopUntil: -1, risky: 0, cap: Infinity, trip: 0, arriveAt: -1,
+      routeVer: this.router.version,
     };
     this.planNext(v);
     this.vehicles.push(v);

@@ -23,7 +23,8 @@ const BOUNDS: [number, number, number, number] = [...ll(-1500, -1000), ...ll(150
 
 function setup(roads: Road[], defs: TrafficEventDef[], density = 1, seed = 5, junctions: Junction[] = []) {
   const g = buildRoadGraph({ origin: O, bounds: BOUNDS, osmRoads: [], doc: doc(roads, junctions) });
-  const engine = new TrafficEngine(g, { seed, density });
+  // A set flow, whatever the queues: these check how traffic copes with events.
+  const engine = new TrafficEngine(g, { seed, density, respondToDelay: false });
   engine.populate();
   const events = new EventManager();
   events.setDefs(defs);
