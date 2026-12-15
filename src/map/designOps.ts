@@ -1,9 +1,10 @@
 import type { Map as MlMap } from 'maplibre-gl';
 import { haversine } from '../core/geometry/measure';
 import { newId } from '../core/id';
-import { classRank, defaultCornerRadius, junctionArms } from '../core/network/junctionGeometry';
+import { classRank, defaultCornerRadius, isRoundabout, junctionArms } from '../core/network/junctionGeometry';
 import { brushIntervals, createOsmEdit, lineNearest, removeFromLines, restoreOsmRoad, upsertOsmEdit } from '../core/network/osmEdits';
 import { roadGeometry } from '../core/network/roadGeometry';
+import { upgradeOsmLine } from '../core/network/upgradeRoad';
 import { addStructure, findCrossings, removeRoadIntervals, structuresForCrossings, type RoadCrossing } from '../core/network/roadOps';
 import { isNumberedClass, parseRef, suggestRef } from '../core/network/roadNumbers';
 import { mapColour } from '../core/osmRoadClasses';
@@ -190,6 +191,35 @@ export async function createJunctionAt(map: MlMap, position: LngLat): Promise<st
   return j.id;
 }
 
+/**
+ * A roundabout joins every real road that runs across its circle: capture
+ * them as arms (after it is made a roundabout or its size changes). Arm ids
+ * come from the real road, so excluded arms stay excluded.
+ */
+const captureTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** captureRoundaboutArms once the size has stopped changing (typing or dragging a value). */
+export function scheduleRoundaboutArms(map: MlMap, junctionId: string, delay = 300): void {
+  clearTimeout(captureTimers.get(junctionId));
+  captureTimers.set(junctionId, setTimeout(() => { captureTimers.delete(junctionId); void captureRoundaboutArms(map, junctionId); }, delay));
+}
+
+export async function captureRoundaboutArms(map: MlMap, junctionId: string): Promise<void> {
+  const doc = store.getState().history.present;
+  const j = doc.junctions.find((x) => x.id === junctionId);
+  if (!j || !isRoundabout(j)) return;
+  const found = await osmArmsAt(map, doc, j.position, j.roundaboutRadius);
+  const now = store.getState().history.present.junctions.find((x) => x.id === junctionId);
+  if (!now || !isRoundabout(now)) return;
+  // (Nothing found: the map data isn't loaded there; keep what it had.)
+  const merged = found.length ? found : now.osmArms;
+  const same = merged.length === now.osmArms.length && merged.every((a, i) => {
+    const b = now.osmArms[i];
+    return b && a.id === b.id && Math.abs(a.bearing - b.bearing) < 0.5;
+  });
+  if (!same) store.getState().updateJunction(junctionId, { osmArms: merged }, 'rbArms');
+}
+
 /** Remove a whole real road (OSM way). */
 export async function removeWholeOsmRoad(map: MlMap, hit: OsmHit, seed: LngLat): Promise<void> {
   const s = store.getState();
@@ -206,6 +236,38 @@ export async function removeWholeOsmRoad(map: MlMap, hit: OsmHit, seed: LngLat):
     store.getState().notify(`Removed real road ${way.attributes.name || way.attributes.ref || `(OSM way ${hit.osmId})`}`);
   } catch (e) {
     store.getState().notify((e as Error).message, 'error');
+  } finally {
+    store.getState().setBusy(null);
+  }
+}
+
+/**
+ * Upgrade a real road: the clicked line of the OSM way becomes a designed
+ * road (same course, class, name, one-way direction) that replaces the real
+ * one, ready to be given a new class, lanes or carriageways. One undo step.
+ */
+export async function upgradeOsmRoad(map: MlMap, osmId: number, at: LngLat): Promise<string | null> {
+  const s = store.getState();
+  s.setBusy('Fetching real road…');
+  try {
+    const way = await osmWayLines(map, s.history.present, osmId, at);
+    if (!way || !way.lines.length) throw new Error('Could not load that road from the map data.');
+    const k = lineNearest(way.lines, at);
+    const id = newId('road');
+    let made = '';
+    store.getState().applyDoc((d) => {
+      const r = upgradeOsmLine(d, way, k, id);
+      made = r.id;
+      return r.doc;
+    });
+    if (!made) throw new Error('That road is too short to upgrade.');
+    store.getState().selectRoad(made);
+    const name = way.attributes.name || way.attributes.ref || `OSM way ${osmId}`;
+    store.getState().notify(`Upgraded ${name} – change its class, lanes or carriageways in the panel`);
+    return made;
+  } catch (e) {
+    store.getState().notify((e as Error).message, 'error');
+    return null;
   } finally {
     store.getState().setBusy(null);
   }

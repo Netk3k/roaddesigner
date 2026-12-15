@@ -62,6 +62,12 @@ export const ROAD_PRESETS: Record<RoadTypeId, RoadPreset> = {
     defaults: { ...base, roadClass: 'motorway', ramp: true, oneway: true }, defaultDual: false,
     single: { lanes: 1, laneWidth: 3.7, shoulderWidth: 4.3, medianWidth: 0, speedLimit: 50 },
   },
+  link: {
+    id: 'link', label: 'Link road (one-way)', description: 'One-way connector: joins dual carriageways, crossovers, turning links',
+    // Like a slip road it takes the class of the roads it joins and merges into a carriageway.
+    defaults: { ...base, roadClass: 'primary', ramp: true, oneway: true }, defaultDual: false,
+    single: { lanes: 1, laneWidth: 3.65, shoulderWidth: 1.0, medianWidth: 0, speedLimit: 40 },
+  },
   service: {
     id: 'service', label: 'Service road', description: 'Access / service road',
     defaults: { ...base, roadClass: 'service' }, defaultDual: false,
@@ -69,7 +75,7 @@ export const ROAD_PRESETS: Record<RoadTypeId, RoadPreset> = {
   },
 };
 
-export const ROAD_TYPE_ORDER: RoadTypeId[] = ['motorway', 'a-primary', 'a-road', 'b-road', 'country', 'slip', 'service'];
+export const ROAD_TYPE_ORDER: RoadTypeId[] = ['motorway', 'a-primary', 'a-road', 'b-road', 'country', 'slip', 'link', 'service'];
 
 /** Road types of saved projects from before the types were renamed. */
 export function migrateRoadType(id: unknown, roadClass?: unknown): RoadTypeId {
@@ -124,14 +130,15 @@ export const ROAD_CLASS_ORDER: RoadClass[] = ['motorway', 'trunk', 'primary', 's
 
 /**
  * Apply a partial change and keep derived values consistent:
- * - changing the road type re-applies that preset's lane configuration,
+ * - changing the road type re-applies that preset's lane configuration (the alignment stays),
  * - lane changes recompute width unless width is set manually,
  * - setting width directly switches to manual width.
  */
 export function updateRoadProperties(current: RoadProperties, patch: Partial<RoadProperties>): RoadProperties {
   if (patch.roadType && patch.roadType !== current.roadType) {
     const preset = createRoadProperties(patch.roadType, current.name, current.ref, patch.dual ?? (ROAD_PRESETS[patch.roadType].defaultDual || current.dual));
-    return { ...preset, ...withoutKeys(patch, ['roadType']), roadType: patch.roadType };
+    // The road keeps its alignment (an upgraded real road follows the real course exactly).
+    return { ...preset, curved: current.curved, ...withoutKeys(patch, ['roadType']), roadType: patch.roadType };
   }
   const next: RoadProperties = { ...current, ...patch };
   if (patch.roadClass && !('colour' in patch) && current.colour.toLowerCase() === mapColour(current.roadClass)) {

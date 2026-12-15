@@ -71,6 +71,32 @@ export function defaultCornerRadius(roadClass: string): number {
 /** How close (m) a road must pass to the junction point to join it. */
 export const connectTolerance = (halfWidth: number) => Math.max(2, halfWidth * 0.75);
 
+export const isRoundabout = (j: Pick<Junction, 'control'>) => j.control === 'roundabout' || j.control === 'mini-roundabout';
+
+/**
+ * How close (m) a road must pass to a junction's centre to join it: near the
+ * point for a priority or signal junction, anywhere across a roundabout (every
+ * road that runs through the circle becomes an arm).
+ */
+export const joinReach = (j: Pick<Junction, 'control' | 'roundaboutRadius'>, halfWidth: number) =>
+  isRoundabout(j) ? Math.max(connectTolerance(halfWidth), j.roundaboutRadius) : connectTolerance(halfWidth);
+
+/**
+ * Which way an arm leaves the junction (unit vector from the centre at [0, 0]):
+ * from where the line, followed from `along` in direction `sign`, first gets
+ * `reach` metres from the centre (where it crosses a roundabout's edge), or
+ * `probe` metres along it, whichever comes later, so a road running through a
+ * roundabout off-centre points at where it really meets the circle.
+ */
+export function armDirection(xy: XY[], cum: number[], along: number, sign: 1 | -1, room: number, reach: number, probe: number): XY {
+  let d = Math.min(probe, room);
+  for (let t = 1; t <= room; t += 1) {
+    const q = pointAt(xy, along + sign * t, cum).point;
+    if (Math.hypot(q[0], q[1]) >= reach) { d = Math.max(d, Math.min(t, room)); break; }
+  }
+  return norm(pointAt(xy, along + sign * d, cum).point);
+}
+
 /** Bearing (deg, clockwise from north) → local unit vector (x east, y north). */
 export const bearingToDir = (b: number): XY => [Math.sin((b * Math.PI) / 180), Math.cos((b * Math.PI) / 180)];
 export const dirToBearing = (d: XY) => ((Math.atan2(d[0], d[1]) * 180) / Math.PI + 360) % 360;
@@ -117,7 +143,8 @@ export function junctionArms(j: Junction, roads: Road[], proj = createLocalProje
     if (g.length < 1) continue;
     const half = road.properties.width / 2;
     const near = nearestOnLine(g.xy, [0, 0], g.cum);
-    if (near.offset > connectTolerance(half)) continue;
+    const reach = joinReach(j, half);
+    if (near.offset > reach) continue;
     const base = {
       halfWidth: half, roadClass: road.properties.roadClass, colour: road.properties.colour,
       label: road.properties.name || road.properties.ref || 'Unnamed road', roadId: road.id, osm: false,
@@ -130,13 +157,15 @@ export function junctionArms(j: Junction, roads: Road[], proj = createLocalProje
     const probe = (d: number) => Math.max(Math.min(d, Math.max(half * 2, 8)), 0.5);
     const fwdLen = g.length - near.along;
     const backLen = near.along;
+    // (Across a roundabout: where the road meets the circle.)
+    const ring = isRoundabout(j) ? j.roundaboutRadius : 0;
     if (fwdLen > 1) {
-      const p = pointAt(g.xy, near.along + probe(fwdLen), g.cum).point;
-      arms.push({ ...base, id: `${road.id}:f`, dir: norm(p), length: fwdLen, inbound: !oneway, outbound: true });
+      const dir = armDirection(g.xy, g.cum, near.along, 1, fwdLen, ring, probe(fwdLen));
+      arms.push({ ...base, id: `${road.id}:f`, dir, length: fwdLen, inbound: !oneway, outbound: true });
     }
     if (backLen > 1) {
-      const p = pointAt(g.xy, near.along - probe(backLen), g.cum).point;
-      arms.push({ ...base, id: `${road.id}:b`, dir: norm(p), length: backLen, inbound: true, outbound: !oneway });
+      const dir = armDirection(g.xy, g.cum, near.along, -1, backLen, ring, probe(backLen));
+      arms.push({ ...base, id: `${road.id}:b`, dir, length: backLen, inbound: true, outbound: !oneway });
     }
   }
   for (const a of j.osmArms) {

@@ -36,6 +36,16 @@ const project: Project = {
 };
 
 describe('project file', () => {
+  it('keeps which real road a designed road upgraded', () => {
+    const upgraded: Project = {
+      ...project,
+      document: { ...project.document, roads: [{ ...project.document.roads[1], id: 'road_c', upgradedFrom: 987654 }] },
+    };
+    const back = parseProject(JSON.parse(JSON.stringify(serializeProject(upgraded))));
+    expect(back.document.roads[0].upgradedFrom).toBe(987654);
+    expect(parseProject(JSON.parse(JSON.stringify(serializeProject(project)))).document.roads[0].upgradedFrom).toBeUndefined();
+  });
+
   it('round-trips through JSON without loss', () => {
     const text = JSON.stringify(serializeProject(project));
     expect(parseProject(text)).toEqual(project);

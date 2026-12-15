@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { buildJunctionShapes, junctionArms, type JunctionArm } from '../../core/network/junctionGeometry';
 import { signalStages, turnOf, type Turn } from '../../core/network/junctionTurns';
 import { DEFAULT_GREEN, DEFAULT_SIGNALS, SIGNAL_AMBER, turnKey, type Junction, type JunctionControl, type SignalTimings } from '../../core/types';
-import { junctionToBridge } from '../../map/designOps';
+import { junctionToBridge, scheduleRoundaboutArms } from '../../map/designOps';
 import { getMapController } from '../../map/mapRegistry';
 import { selectRoads, useAppStore } from '../../state/store';
 import { Check, Field, NumberInput, Segmented } from '../fields';
@@ -24,6 +24,12 @@ export function JunctionPanel({ junction: j }: { junction: Junction }) {
   const allArms = useMemo(() => junctionArms({ ...j, excludedArms: [] }, roads), [j, roads]);
   const shapes = useMemo(() => buildJunctionShapes(j, junctionArms(j, roads)), [j, roads]);
   const roundabout = j.control === 'roundabout' || j.control === 'mini-roundabout';
+
+  // Real roads running across a roundabout's circle join it (picked up from the map data).
+  const recapture = () => {
+    const map = getMapController()?.map;
+    if (map) scheduleRoundaboutArms(map, j.id);
+  };
 
   const toggleArm = (id: string, include: boolean) =>
     set({ excludedArms: include ? j.excludedArms.filter((x) => x !== id) : [...j.excludedArms, id] });
@@ -47,6 +53,7 @@ export function JunctionPanel({ junction: j }: { junction: Junction }) {
           if (control === 'mini-roundabout') patch.islandRadius = Math.min(j.islandRadius, 2);
           if (control === 'roundabout' && j.roundaboutRadius < 14) { patch.roundaboutRadius = 18; patch.islandRadius = 9; }
           set(patch);
+          recapture();
         }} />
       </Field>
 
@@ -54,7 +61,7 @@ export function JunctionPanel({ junction: j }: { junction: Junction }) {
         <div className="grid2">
           <Field label="Outer radius">
             <NumberInput testId="junction-rb-radius" value={j.roundaboutRadius} min={4} max={150} step={0.5} unit="m"
-              onChange={(v) => set({ roundaboutRadius: v, islandRadius: Math.min(j.islandRadius, v - 3) }, 'rbRadius')} />
+              onChange={(v) => { set({ roundaboutRadius: v, islandRadius: Math.min(j.islandRadius, v - 3) }, 'rbRadius'); recapture(); }} />
           </Field>
           <Field label="Island radius">
             <NumberInput testId="junction-island-radius" value={j.islandRadius} min={0.5} max={Math.max(1, j.roundaboutRadius - 3)} step={0.5} unit="m"

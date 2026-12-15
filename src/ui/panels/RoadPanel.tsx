@@ -1,7 +1,7 @@
 import { formatLength } from '../../core/geometry/measure';
 import { roadGeometry } from '../../core/network/roadGeometry';
 import { isNumberedClass } from '../../core/network/roadNumbers';
-import { addStructure } from '../../core/network/roadOps';
+import { addStructure, reverseRoadInDocument } from '../../core/network/roadOps';
 import { ROAD_CLASS_LABELS, ROAD_CLASS_ORDER, ROAD_PRESETS, ROAD_TYPE_ORDER, canBeDual } from '../../core/roadPresets';
 import type { Road, RoadClass, RoadTypeId, StructureSpan } from '../../core/types';
 import { suggestRoadRef } from '../../map/designOps';
@@ -69,8 +69,14 @@ export function RoadPanel({ road, title = 'Road properties' }: { road: Road; tit
       </div>
       <div className="grid2">
         <Check checked={p.oneway && !p.dual} disabled={p.dual} onChange={(oneway) => set({ oneway })} testId="prop-oneway">One-way</Check>
-        <Check checked={p.ramp} onChange={(ramp) => set({ ramp })} testId="prop-ramp">Slip road</Check>
+        <Check checked={p.ramp} onChange={(ramp) => set({ ramp })} testId="prop-ramp">Slip / link road</Check>
       </div>
+      {p.oneway && !p.dual && (
+        <button type="button" className="btn small" data-testid="prop-reverse" title="Traffic runs the other way along this road"
+          onClick={() => useAppStore.getState().applyDoc((d) => reverseRoadInDocument(d, road.id))}>
+          ⇄ Reverse direction
+        </button>
+      )}
 
       <div className="group-title">Lane configuration</div>
       <div className="grid2">

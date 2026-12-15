@@ -2,7 +2,7 @@
  * End-to-end test of Phases 1–4 against live map data.
  *   npm run build && npx vite preview --port 4173 &   then   npm run e2e
  * Env: BASE_URL (default http://localhost:4173), SHOTS (screenshot dir, default ./test-results),
- *      E2E_ONLY=phase2|phase3|phase4 (only that part)
+ *      E2E_ONLY=phase2|phase3|phase4|fixes (only that part)
  */
 import { chromium } from 'playwright';
 import fs from 'node:fs';
@@ -69,7 +69,7 @@ const jump = async (center, zoom) => {
 
 try {
   // E2E_ONLY=phase2|phase3|phase4 runs just that part (quick iteration).
-  const only = { phase2, phase3, phase4 }[process.env.E2E_ONLY ?? ''];
+  const only = { phase2, phase3, phase4, fixes }[process.env.E2E_ONLY ?? ''];
   if (only) {
     await page.goto(`${BASE}/#16/52.5861/-1.8407`);
     await page.waitForSelector('[data-testid=map][data-ready=true]', { timeout: 30000 });
@@ -295,6 +295,7 @@ try {
   await phase2();
   await phase3();
   await phase4();
+  await fixes();
 } catch (e) {
   if (e !== 'done') {
     check('Unexpected error', false, String(e?.stack ?? e));
@@ -960,6 +961,166 @@ async function phase3() {
   check('Save/load keeps carriageways, plates and road types', canonical(await docState()) === canonical(saved));
 }
 
+// =============================================================================
+// Fixes before Phase 5: roads through roundabouts join, one-way link roads and
+// reversing, upgrading real roads.
+// =============================================================================
+async function fixes() {
+  await page.click('[data-testid=tool-select]');
+  await page.evaluate(() => window.__roadDesigner.store.getState().newProject());
+  const O = [-1.7985, 52.5835];
+  const at = (dx, dy) => offset(O, dx, dy);
+  await jump(O, 17);
+  const roadsNow = async () => (await docState()).roads;
+  const draw = async (type, pts, crossing = 'none') => {
+    await page.click('[data-testid=tool-draw]');
+    await page.click(`[data-testid=preset-${type}]`);
+    await page.selectOption('[data-testid=opt-crossing]', crossing);
+    const n = (await roadsNow()).length;
+    for (const p of pts) await clickLL(p);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction((n) => window.__roadDesigner.store.getState().history.present.roads.length === n + 1, n, { timeout: 30000 })
+      .catch(async (e) => { await shot('dbg-draw'); console.log(JSON.stringify(await storeState((s) => ({ roads: s.history.present.roads.length, draft: s.draft, busy: s.busy, tool: s.tool, notes: s.notifications })))); throw e; });
+    await notBusy();
+    return (await roadsNow())[n];
+  };
+
+  // ---- Every road through a roundabout joins it -----------------------------------
+  await draw('country', [at(-150, 0), at(150, 0)]);
+  await draw('country', [at(0, -100), at(0, 100)], 'junction');
+  let doc = await docState();
+  const j = doc.junctions[0];
+  await draw('country', [at(-150, 9), at(150, 9)]); // passes 9 m from the centre, no junction of its own
+  await page.click('[data-testid=tool-select]');
+  await clickLL(j.position);
+  await page.waitForSelector('[data-testid=junction-panel]');
+  const armsPriority = await page.locator('[data-testid=junction-arm]').count();
+  await page.click('[data-testid=junction-control-roundabout]');
+  await page.fill('[data-testid=junction-rb-radius]', '20');
+  await page.waitForTimeout(200);
+  const armsRound = await page.locator('[data-testid=junction-arm]').count();
+  check('A road passing through a roundabout joins it as two arms', armsPriority === 4 && armsRound === 6, `${armsPriority} arms as a crossroads, ${armsRound} as a roundabout`);
+  await page.keyboard.press('Escape');
+  await jump(j.position, 18.5);
+  await shot('60-road-through-roundabout-joins');
+
+  // ---- One-way link roads and reversing ---------------------------------------------
+  await jump(O, 17);
+  const link = await draw('link', [at(40, -80), at(140, -80)]);
+  check('Link road (one-way) type: one-way slip-style connector', link.properties.oneway && link.properties.ramp && link.properties.roadType === 'link'
+    && !link.properties.dual, `${link.properties.lanes} lane, ${link.properties.speedLimit} mph`);
+  await page.click('[data-testid=tool-select]');
+  await clickLL(at(90, -80));
+  await page.waitForSelector('[data-testid=prop-reverse]');
+  await page.click('[data-testid=prop-reverse]');
+  const flipped = (await roadsNow()).find((r) => r.id === link.id);
+  check('Reverse direction flips a one-way road', canonical(flipped.controlPoints) === canonical(link.controlPoints.slice().reverse()));
+  await page.keyboard.press('Escape');
+
+  // ---- Upgrading a real road ----------------------------------------------------------
+  await page.evaluate(() => window.__roadDesigner.store.getState().newProject());
+  const town = [-1.824, 52.564];
+  await jump(town, 17);
+  await page.click('[data-testid=tool-select]');
+  // A busy two-way real road on screen: the highest class, then the longest.
+  const real = await page.evaluate(() => {
+    const m = window.__roadDesigner.controller.map;
+    const W = m.getCanvas().clientWidth, H = m.getCanvas().clientHeight;
+    const ok = (p) => p.x > 120 && p.x < W - 120 && p.y > 120 && p.y < H - 120;
+    let best = null;
+    for (const f of m.queryRenderedFeatures({ layers: ['osm-ground-fill'] })) {
+      const rank = ['minor', 'tertiary', 'secondary', 'primary'].indexOf(f.properties.class);
+      if (typeof f.id !== 'number' || rank < 0 || f.geometry.type !== 'LineString') continue;
+      if (f.properties.oneway || f.properties.brunnel) continue;
+      const pts = f.geometry.coordinates.map((c) => m.project(c));
+      let len = 0, seg = null;
+      for (let i = 1; i < pts.length; i++) {
+        if (!ok(pts[i - 1]) || !ok(pts[i])) continue;
+        const d = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+        len += d;
+        if (!seg || d > seg.d) seg = { d, a: f.geometry.coordinates[i - 1], b: f.geometry.coordinates[i] };
+      }
+      if (seg && seg.d > 30 && (!best || rank > best.rank || (rank === best.rank && len > best.len))) best = { id: f.id, cls: f.properties.class, rank, len, seg };
+    }
+    if (!best) return null;
+    const { a, b } = best.seg;
+    return { id: best.id, cls: best.cls, mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] };
+  });
+  await clickLL(real.mid);
+  await page.waitForSelector('[data-testid=osm-road-panel]');
+  const outline = await page.evaluate(() => window.__roadDesigner.controller.map
+    .querySourceFeatures('rd-overlay').filter((f) => f.properties.role === 'hover-line').length);
+  check('Select tool: clicking a real road selects it and offers an upgrade', (await storeState((s) => s.selectedOsm?.osmId)) === real.id && outline > 0,
+    `${await text('[data-testid=osm-road-name]')}`);
+  await shot('61-real-road-selected');
+  await page.click('[data-testid=osm-upgrade]');
+  await page.waitForFunction(() => window.__roadDesigner.store.getState().history.present.roads.length === 1, null, { timeout: 30000 });
+  await notBusy();
+  await waitIdle();
+  doc = await docState();
+  const up = doc.roads[0];
+  const edit = doc.osmEdits.find((e) => e.osmId === real.id);
+  const realLeft = await page.evaluate(([id, ll]) => {
+    const m = window.__roadDesigner.controller.map, p = m.project(ll);
+    return m.queryRenderedFeatures([[p.x - 3, p.y - 3], [p.x + 3, p.y + 3]], { layers: ['osm-ground-fill'] }).filter((f) => f.id === id).length;
+  }, [real.id, real.mid]);
+  const designedThere = await page.evaluate((ll) => {
+    const m = window.__roadDesigner.controller.map, p = m.project(ll);
+    return m.queryRenderedFeatures([[p.x - 3, p.y - 3], [p.x + 3, p.y + 3]], { layers: ['rd-ground-fill'] }).filter((f) => f.properties.kind === 'custom').length;
+  }, real.mid);
+  check('Upgrade: the real road becomes a designed road in its place', up.upgradedFrom === real.id && edit && edit.remaining.length === edit.original.length - 1
+    && realLeft === 0 && designedThere > 0 && (await storeState((s) => s.selectedRoadId)) === up.id,
+  `${up.properties.name || '(unnamed)'} ${real.cls} → ${up.properties.roadType}, ${up.controlPoints.length} points`);
+  await page.selectOption('[data-testid=prop-type]', 'a-primary');
+  await page.waitForTimeout(150);
+  await page.click('[data-testid=prop-carriageway-dual]');
+  await page.waitForTimeout(300);
+  await waitIdle();
+  const upgraded = (await roadsNow())[0];
+  check('Upgraded road can be made a dual A road', upgraded.properties.dual && upgraded.properties.roadClass === 'trunk', `${upgraded.properties.roadType}, ${upgraded.properties.lanes} lanes`);
+  await shot('62-real-road-upgraded-dual');
+
+  // Live traffic drives on it.
+  await page.click('[data-testid=traffic-toggle]');
+  await page.waitForFunction(() => {
+    const s = window.__roadDesigner.store.getState().trafficStatus;
+    return s.state === 'running' && s.vehicles > 20;
+  }, null, { timeout: 90000 });
+  // Vehicles on the upgraded road: within 12 px (about 15 m at this zoom) of its line.
+  const nearRoad = (pts) => page.evaluate((pts) => {
+    const ctl = window.__roadDesigner.controller, f = ctl.traffic.layer?.frame;
+    if (!f) return -1;
+    const line = pts.map((p) => ctl.map.project(p));
+    const dist = (q) => {
+      let best = Infinity;
+      for (let i = 1; i < line.length; i++) {
+        const a = line[i - 1], b = line[i], dx = b.x - a.x, dy = b.y - a.y;
+        const t = Math.max(0, Math.min(1, ((q.x - a.x) * dx + (q.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+        best = Math.min(best, Math.hypot(q.x - a.x - t * dx, q.y - a.y - t * dy));
+      }
+      return best;
+    };
+    let n = 0;
+    for (let i = 0; i < f.count; i++) {
+      const mx = f.origin[0] + f.data[i * 9 + 3] * f.unit, my = f.origin[1] - f.data[i * 9 + 4] * f.unit;
+      const lng = mx * 360 - 180, lat = (Math.atan(Math.sinh(Math.PI * (1 - 2 * my))) * 180) / Math.PI;
+      if (dist(ctl.map.project([lng, lat])) < 12) n++;
+    }
+    return n;
+  }, pts);
+  let onIt = 0;
+  for (let t = 0; t < 40 && onIt === 0; t++) {
+    await page.waitForTimeout(500);
+    onIt = Math.max(onIt, await nearRoad(upgraded.controlPoints));
+  }
+  check('Live traffic runs with the upgraded road', onIt > 0, `${onIt} vehicles near it`);
+  await page.click('[data-testid=traffic-toggle]');
+  await page.click('[data-testid=undo]');
+  await page.click('[data-testid=undo]');
+  await page.click('[data-testid=undo]');
+  doc = await docState();
+  check('Undo puts the real road back', doc.roads.length === 0 && doc.osmEdits.length === 0);
+}
 
 // =============================================================================
 // Phase 4: live traffic – controls, pause / speed / density, the design is

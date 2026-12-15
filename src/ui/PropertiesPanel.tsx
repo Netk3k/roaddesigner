@@ -1,5 +1,6 @@
 import { selectSelectedJunction, selectSelectedRoad, useAppStore } from '../state/store';
 import { JunctionPanel } from './panels/JunctionPanel';
+import { OsmRoadPanel } from './panels/OsmRoadPanel';
 import { ProjectOverview } from './panels/Overview';
 import { RoadPanel } from './panels/RoadPanel';
 import { DrawOptions, RemoveOptions, ToolHelp } from './panels/ToolOptions';
@@ -9,8 +10,10 @@ export function PropertiesPanel() {
   const road = useAppStore(selectSelectedRoad);
   const junction = useAppStore(selectSelectedJunction);
   const tool = useAppStore((s) => s.tool);
+  const osm = useAppStore((s) => s.selectedOsm);
 
-  const selection = junction ? <JunctionPanel junction={junction} /> : road ? <RoadPanel road={road} title={tool === 'draw' ? 'Last drawn road' : undefined} /> : null;
+  const selection = junction ? <JunctionPanel junction={junction} /> : road ? <RoadPanel road={road} title={tool === 'draw' ? 'Last drawn road' : undefined} />
+    : osm && tool === 'select' ? <OsmRoadPanel key={`${osm.osmId}:${osm.at.join(',')}`} pick={osm} /> : null;
 
   return (
     <aside className="panel" data-testid="properties-panel">

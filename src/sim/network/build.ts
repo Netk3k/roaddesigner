@@ -2,7 +2,7 @@ import { createLocalProjection } from '../../core/geometry/projection';
 import {
   add, cross, cumulative, densify, dist, dot, nearestOnLine, norm, offsetLine, perp, pointAt, scale, slice, sub,
 } from '../../core/geometry/polyline';
-import { junctionArms, type JunctionArm } from '../../core/network/junctionGeometry';
+import { isRoundabout, joinReach, junctionArms, type JunctionArm } from '../../core/network/junctionGeometry';
 import { roadGeometry } from '../../core/network/roadGeometry';
 import { profileAt, roadTapers } from '../../core/network/roadBlend';
 import { DEFAULT_GREEN, turnKey, type DesignDocument, type Junction, type LngLat } from '../../core/types';
@@ -272,6 +272,32 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
     if (near) keys.union(near.key, key);
     else L.cuts.push({ s: at, key });
   };
+  // Real roads made editable ("upgraded"): the real roads that met them at a
+  // shared point (side roads, the rest of the way) still meet them there.
+  {
+    const ids = new Set(doc.roads.filter((r) => r.upgradedFrom !== undefined).map((r) => r.id));
+    const up = lines.slice(osmCount).filter((L) => L.roadId && ids.has(L.roadId)).map((L) => {
+      const box = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const [x, y] of L.xy) { box[0] = Math.min(box[0], x - 2); box[1] = Math.min(box[1], y - 2); box[2] = Math.max(box[2], x + 2); box[3] = Math.max(box[3], y + 2); }
+      return { L, box };
+    });
+    if (up.length) {
+      for (let i = 0; i < osmCount; i++) {
+        const L = lines[i];
+        L.xy.forEach((p, j) => {
+          for (const { L: U, box } of up) {
+            if (p[0] < box[0] || p[0] > box[2] || p[1] < box[1] || p[1] > box[3]) continue;
+            const near = nearestOnLine(U.xy, p, U.cum);
+            if (near.offset > 1) continue;
+            const key = vkey(p);
+            if (j > 0 && j < L.xy.length - 1) cutAt(L, L.cum[j], key);
+            else keys.union(key, key);
+            cutAt(U, near.along < 1 ? 0 : near.along > U.length - 1 ? U.length : near.along, key);
+          }
+        });
+      }
+    }
+  }
   // OSM road ends that stop just short of (or on) another road with no shared vertex
   // (the tiles simplify some junction vertices away) join that road.
   {
@@ -318,8 +344,10 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
     const arms = junctionArms(j, doc.roads);
     armsOf.set(j.id, arms);
     const excludedOsm = j.osmArms.filter((a) => j.excludedArms.includes(a.id));
+    // (Every road that runs across a roundabout joins it.)
+    const round = isRoundabout(j);
     for (const L of lines) {
-      const tol = Math.max(3, halfWidth(L.spec) * 0.75);
+      const tol = round ? Math.max(3, joinReach(j, halfWidth(L.spec))) : Math.max(3, halfWidth(L.spec) * 0.75);
       const near = nearestOnLine(L.xy, P, L.cum);
       if (near.offset > tol) continue;
       if (L.roadId) {
@@ -482,8 +510,13 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
 
   // 6. Paths -------------------------------------------------------------------------------------
   const paths: SimPath[] = [];
-  const dualEdgesAt = (nd: SimNode) => [...new Set([...nd.in, ...nd.out].map((l) => links[l].edge))]
-    .filter((ei) => ei >= 0 && edges[ei].spec.dual);
+  // Dual carriageways that run on through a node (a side road meets them with
+  // no gap in the reserve). Where a dual road ends and another road carries on,
+  // both carriageways join it.
+  const dualEdgesAt = (nd: SimNode) => {
+    const here = [...new Set([...nd.in, ...nd.out].map((l) => links[l].edge))].filter((ei) => ei >= 0);
+    return here.filter((ei) => edges[ei].spec.dual && here.some((ej) => ej !== ei && edges[ej].spec.dual && edges[ej].spec.refId === edges[ei].spec.refId));
+  };
   for (const nd of nodes) {
     if (nd.control === 'gateway') continue;
     const duals = nd.junctionId ? [] : dualEdgesAt(nd);
@@ -906,9 +939,13 @@ function mergeContinuations(edges: Edge[]): Edge[] {
 }
 
 /**
- * A designed roundabout: one ring node per arm on the circulating
- * carriageway, joined clockwise (UK) by one-way ring links. Arms end at the
- * ring node where they meet it.
+ * A designed roundabout: a clockwise (UK) ring of one-way links round the
+ * island. Each arm leaves the ring at an exit node and joins it at an entry
+ * node: keeping left, the arm's outgoing lanes are on the side traffic on the
+ * ring reaches first, so the exit node is just before the arm and the entry
+ * node just after it. Joining and leaving are then both smooth left turns
+ * (one node on the arm's centre line made entering traffic swing right to
+ * reach it, then left round the ring).
  */
 function buildRing(
   centre: SimNode, j: Junction, nodes: SimNode[], links: SimLink[],
@@ -917,45 +954,108 @@ function buildRing(
   const C = centre.xy;
   const mini = j.control === 'mini-roundabout';
   const R = j.roundaboutRadius;
-  const Rc = mini ? Math.max(3, R * 0.55) : Math.max(4, (R + j.islandRadius) / 2);
+  // (Mini roundabouts: traffic drives over the painted circle, round a little inside its edge.)
+  const Rc = mini ? Math.max(3, R * 0.75) : Math.max(4, (R + j.islandRadius) / 2);
+  const TAU = Math.PI * 2;
+  const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+  const angleOf = (p: XY) => Math.atan2(p[1] - C[1], p[0] - C[0]);
   const armLinks = [...centre.in.map((l) => ({ l, incoming: true })), ...centre.out.map((l) => ({ l, incoming: false }))];
   // Group the arm links by edge: each edge is one arm.
   const arms = new Map<number, { angle: number; ins: number[]; outs: number[] }>();
   for (const { l, incoming } of armLinks) {
     const L = links[l];
-    const p = incoming ? L.line[L.line.length - 1] : L.line[0];
     const a = arms.get(L.edge) ?? { angle: 0, ins: [], outs: [] };
     (incoming ? a.ins : a.outs).push(l);
     arms.set(L.edge, a);
-    const v = sub(p, C);
-    a.angle = Math.atan2(v[1], v[0]);
+  }
+  for (const a of arms.values()) {
+    // The arm's direction: between where its carriageways meet the roundabout.
+    const ends = [...a.ins.map((l) => links[l].line[links[l].line.length - 1]), ...a.outs.map((l) => links[l].line[0])];
+    let sx = 0, sy = 0;
+    for (const p of ends) { const t = angleOf(p); sx += Math.cos(t); sy += Math.sin(t); }
+    a.angle = Math.atan2(sy, sx);
   }
   const list = [...arms.values()].sort((a, b) => b.angle - a.angle); // clockwise
   if (list.length < 2) return;
   const spec0 = links[[...list[0].ins, ...list[0].outs][0]].spec;
   const ringSpec: RoadSpec = { ...spec0, oneway: 1, dual: false, ramp: false, lanesPerDir: 1, laneWidth: 4, speed: (mini ? 15 : 20) * MPH, width: 4 };
-  const ringNodes = list.map((a) => {
+
+  // Where each arm's lanes meet the ring: how far round from the arm's angle
+  // (radians, magnitudes), and how far to the side of the arm's line (m).
+  const side = (ls: number[], end: boolean, a: number) => {
+    let ang = 0, lat = 0;
+    const u: XY = [Math.cos(a), Math.sin(a)];
+    for (const l of ls) {
+      const line = links[l].line, p = end ? line[line.length - 1] : line[0];
+      ang += Math.abs(wrap(angleOf(p) - a));
+      lat += Math.abs(cross(u, sub(p, C)));
+    }
+    return { ang: ang / ls.length, lat: lat / ls.length };
+  };
+  const minGap = Math.min(0.5, 2 / Rc); // at least ~2 m of ring between nodes
+  const extra = Math.min(0.6, Math.max(0.15, 6 / Rc)); // join and leave this far round, for a smooth left turn
+  // Least it can be: the node must lie at least as far to the side as the lane
+  // (plus a little), or the vehicle would have to swing back the other way.
+  const want = (ls: number[], end: boolean, a: number) => {
+    if (!ls.length) return { base: 0, want: 0 };
+    const { ang, lat } = side(ls, end, a);
+    const base = Math.max(ang, Math.asin(Math.min(0.95, (lat + 0.2) / Rc)));
+    return { base, want: Math.max(ang + extra, base) };
+  };
+  const exitW = list.map((a) => want(a.outs, false, a.angle));
+  const entryW = list.map((a) => want(a.ins, true, a.angle));
+  const exitOff = exitW.map((w) => w.want), entryOff = entryW.map((w) => w.want);
+  list.forEach((a, k) => {
+    const n = (k + 1) % list.length, b = list[n];
+    // Room between this arm's entry and the next arm's exit (clockwise): what
+    // the two take beyond their lanes is cut back to fit.
+    let gap = a.angle - b.angle;
+    while (gap <= 0) gap += TAU;
+    const room = gap - entryW[k].base - exitW[n].base - minGap;
+    const asked = (entryOff[k] - entryW[k].base) + (exitOff[n] - exitW[n].base);
+    if (asked > room) {
+      const f = Math.max(0, room) / asked;
+      entryOff[k] = entryW[k].base + (entryOff[k] - entryW[k].base) * f;
+      exitOff[n] = exitW[n].base + (exitOff[n] - exitW[n].base) * f;
+    }
+  });
+  const ringNodes: number[] = [];
+  const ringAngles: number[] = [];
+  const addNode = (t: number) => {
     const id = nodes.length;
-    nodes.push({ id, xy: [C[0] + Rc * Math.cos(a.angle), C[1] + Rc * Math.sin(a.angle)], control: 'roundabout', radius: 0, in: [], out: [], junctionId: j.id });
-    // Re-attach the arm's links to the ring node.
-    for (const l of a.ins) { links[l].to = id; nodes[id].in.push(l); }
-    for (const l of a.outs) { links[l].from = id; nodes[id].out.push(l); }
+    nodes.push({ id, xy: [C[0] + Rc * Math.cos(t), C[1] + Rc * Math.sin(t)], control: 'roundabout', radius: 0, in: [], out: [], junctionId: j.id });
+    ringNodes.push(id);
+    ringAngles.push(t);
     return id;
+  };
+  list.forEach((a, k) => {
+    let x = a.angle + exitOff[k];
+    let e = a.angle - entryOff[k];
+    if (a.outs.length && a.ins.length && x - e < minGap) { const m = (x + e) / 2; x = m + minGap / 2; e = m - minGap / 2; }
+    // Re-attach the arm's links to their ring nodes.
+    if (a.outs.length) {
+      const id = addNode(x);
+      for (const l of a.outs) { links[l].from = id; nodes[id].out.push(l); }
+    }
+    if (a.ins.length) {
+      const id = addNode(e);
+      for (const l of a.ins) { links[l].to = id; nodes[id].in.push(l); }
+    }
   });
   centre.in = [];
   centre.out = [];
   centre.control = 'none';
-  list.forEach((a, k) => {
-    const b = list[(k + 1) % list.length];
-    let a1 = b.angle;
-    while (a1 >= a.angle) a1 -= Math.PI * 2;
-    const steps = Math.max(3, Math.ceil(((a.angle - a1) * Rc) / 2));
+  ringNodes.forEach((n, k) => {
+    const t0 = ringAngles[k];
+    let t1 = ringAngles[(k + 1) % ringNodes.length];
+    while (t1 >= t0) t1 -= TAU;
+    const steps = Math.max(3, Math.ceil(((t0 - t1) * Rc) / 2));
     const arc: XY[] = [];
     for (let s = 0; s <= steps; s++) {
-      const t = a.angle + ((a1 - a.angle) * s) / steps;
+      const t = t0 + ((t1 - t0) * s) / steps;
       arc.push([C[0] + Rc * Math.cos(t), C[1] + Rc * Math.sin(t)]);
     }
-    const id = makeLink(-1, ringNodes[k], ringNodes[(k + 1) % list.length], arc, ringSpec);
+    const id = makeLink(-1, n, ringNodes[(k + 1) % ringNodes.length], arc, ringSpec);
     links[id].ring = true;
   });
   // Entering traffic gives way to traffic already on the roundabout.

@@ -23,7 +23,7 @@ export interface ProjectFileV2 {
   updatedAt: string;
   view?: Project['view'];
   basemap?: Project['basemap'];
-  roads: GeoJSON.FeatureCollection<GeoJSON.LineString, RoadProperties & { id: string; structures: StructureSpan[] }>;
+  roads: GeoJSON.FeatureCollection<GeoJSON.LineString, RoadProperties & { id: string; structures: StructureSpan[]; upgradedFrom?: number }>;
   junctions: GeoJSON.FeatureCollection<GeoJSON.Point, Omit<Junction, 'position'>>;
   osmEdits: OsmRoadEdit[];
 }
@@ -45,7 +45,7 @@ export function serializeProject(project: Project): ProjectFileV2 {
         type: 'Feature',
         id: r.id,
         geometry: { type: 'LineString', coordinates: r.controlPoints.map((p) => [p[0], p[1]]) },
-        properties: { id: r.id, ...r.properties, structures: r.structures },
+        properties: { id: r.id, ...r.properties, structures: r.structures, ...(r.upgradedFrom !== undefined ? { upgradedFrom: r.upgradedFrom } : {}) },
       })),
     },
     junctions: {
@@ -129,7 +129,9 @@ function parseRoadFeature(f: unknown, index: number): Road {
         .filter((s: unknown) => isObject(s) && (s.kind === 'bridge' || s.kind === 'tunnel') && Number.isFinite(s.from) && Number.isFinite(s.to))
         .map((s: Record<string, unknown>, i: number) => ({ id: str(s.id, `span_${id}_${i}`), kind: s.kind as StructureSpan['kind'], from: s.from as number, to: s.to as number }))
     : [];
-  return { id, controlPoints: coords.map((c: number[]) => [c[0], c[1]] as LngLat), properties: merged, structures };
+  const road: Road = { id, controlPoints: coords.map((c: number[]) => [c[0], c[1]] as LngLat), properties: merged, structures };
+  if (typeof props.upgradedFrom === 'number' && Number.isFinite(props.upgradedFrom)) road.upgradedFrom = props.upgradedFrom;
+  return road;
 }
 
 const PLATES: PlateStyle[] = ['auto', 'motorway', 'primary', 'non-primary'];

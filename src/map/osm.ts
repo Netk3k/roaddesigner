@@ -2,8 +2,8 @@ import { VectorTile } from '@mapbox/vector-tile';
 import type { Map as MlMap, MapGeoJSONFeature, PointLike } from 'maplibre-gl';
 import { PbfReader } from 'pbf';
 import { createLocalProjection } from '../core/geometry/projection';
-import { cumulative, nearestOnLine, norm, pointAt, type XY } from '../core/geometry/polyline';
-import { connectTolerance, dirToBearing, roadsInBox } from '../core/network/junctionGeometry';
+import { cumulative, nearestOnLine, type XY } from '../core/geometry/polyline';
+import { armDirection, connectTolerance, dirToBearing, roadsInBox } from '../core/network/junctionGeometry';
 import { routeAlongRoads, type PathGroup, type PathLine } from '../core/network/networkPath';
 import type { NearbyRef } from '../core/network/roadNumbers';
 import type { CrossingTarget } from '../core/network/roadOps';
@@ -303,11 +303,17 @@ export function osmRoadsInBox(map: MlMap, bbox: [PointLike, PointLike]): OsmHit[
   return [...seen.values()];
 }
 
-/** Real roads leaving a point, captured as junction arms. */
-export async function osmArmsAt(map: MlMap, doc: DesignDocument, position: LngLat): Promise<OsmArm[]> {
+/**
+ * Real roads leaving a point, captured as junction arms. With `reach` (m, a
+ * roundabout's outer radius) every real road running across that circle is
+ * an arm, pointing to where it meets the circle.
+ */
+export async function osmArmsAt(map: MlMap, doc: DesignDocument, position: LngLat, reach = 0): Promise<OsmArm[]> {
   const p = map.project(position);
-  const hits = osmRoadsInBox(map, box(p, 10));
   const proj = createLocalProjection(position);
+  // The search box in pixels: at least 10, and wide enough for the circle.
+  const edge = map.project(proj.toLngLat([reach, 0]));
+  const hits = osmRoadsInBox(map, box(p, Math.max(10, Math.hypot(edge.x - p.x, edge.y - p.y) + 4)));
   const arms: OsmArm[] = [];
   for (const hit of hits) {
     const way = await osmWayLines(map, doc, hit.osmId, position);
@@ -320,13 +326,13 @@ export async function osmArmsAt(map: MlMap, doc: DesignDocument, position: LngLa
       const cum = cumulative(xy);
       const total = cum[cum.length - 1];
       const near = nearestOnLine(xy, [0, 0], cum);
-      if (near.offset > connectTolerance(width / 2) + 1) return;
+      if (near.offset > Math.max(connectTolerance(width / 2) + 1, reach)) return;
       const probe = Math.max(width * 1.5, 12);
       const add = (along: number, sign: 1 | -1, length: number) => {
         if (length <= 1) return;
-        const q = pointAt(xy, along + sign * Math.min(probe, length), cum).point;
+        const dir = armDirection(xy, cum, along, sign, length, reach, probe);
         arms.push({
-          id: `osm:${hit.osmId}:${li}:${sign > 0 ? 'f' : 'b'}`, osmId: hit.osmId, bearing: dirToBearing(norm(q)),
+          id: `osm:${hit.osmId}:${li}:${sign > 0 ? 'f' : 'b'}`, osmId: hit.osmId, bearing: dirToBearing(dir),
           width, roadClass: a.class, length: Math.min(length, 150), name: a.name,
         });
       };

@@ -5,10 +5,16 @@ import { cross, sub } from '../src/core/geometry/polyline';
 import { createRoadProperties } from '../src/core/roadPresets';
 import type { DesignDocument, Junction, LngLat, Road } from '../src/core/types';
 import { buildRoadGraph, linkLevel } from '../src/sim/network/build';
+import { junctionArms } from '../src/core/network/junctionGeometry';
+import { reverseRoadInDocument } from '../src/core/network/roadOps';
 
 const LEVEL_TOLERANCE = 9;
 import { decodeTileRoads, tilesBounds, type TileKey } from '../src/sim/network/tiles';
 import type { RoadGraph } from '../src/sim/network/types';
+
+type P = [number, number];
+const endDirOf = (l: P[]): P => sub(l[l.length - 1], l[l.length - 2]) as P;
+const startDirOf = (l: P[]): P => sub(l[1], l[0]) as P;
 
 const O: LngLat = [-1.9, 52.48];
 const proj = createLocalProjection(O);
@@ -141,20 +147,87 @@ describe('simulation road graph – designed roads', () => {
       road('ns', [[0, -200], [0, 200]], 'b-road'),
     ], [junction('r', 0, 0, { control: 'roundabout', roundaboutRadius: 20, islandRadius: 10 })]));
     const ring = g.links.filter((l) => l.ring);
-    expect(ring).toHaveLength(4);
+    // Each arm leaves the ring at one node and joins it at the next: 8 nodes, 8 ring links.
+    expect(ring).toHaveLength(8);
     for (const l of ring) {
       const mid = l.line[Math.floor(l.line.length / 2)];
       const next = l.line[Math.floor(l.line.length / 2) + 1];
       expect(cross(mid, sub(next, mid))).toBeLessThan(0); // clockwise around the centre
     }
     const ringNodes = g.nodes.filter((n) => n.control === 'roundabout');
-    expect(ringNodes).toHaveLength(4);
+    expect(ringNodes).toHaveLength(8);
     for (const n of ringNodes) {
       for (const l of n.in) expect(g.links[l].yields).toBe(!g.links[l].ring);
     }
     // Every arm can reach every other arm through the ring.
     const entry = linksOf(g, 'ew').find((l) => g.nodes[l.to].control === 'roundabout')!;
     expect(g.links[entry.id].paths.map((p) => g.links[g.paths[p].to].ring)).toEqual([true]);
+  });
+
+  it('joining and leaving a roundabout are smooth left turns (no swing right first)', () => {
+    for (const control of ['roundabout', 'mini-roundabout'] as const) {
+      const g = build(doc([
+        road('ew', [[-200, 0], [200, 0]], 'a-road'),
+        road('ns', [[0, -200], [0, 200]], 'b-road'),
+        // (A fifth arm at 45° on the full-size roundabout.)
+        ...(control === 'roundabout' ? [road('ne', [[0, 0], [150, 150]], 'country')] : []),
+      ], [junction('r', 0, 0, { control, roundaboutRadius: control === 'roundabout' ? 20 : 6, islandRadius: control === 'roundabout' ? 10 : 2 })]));
+      let checked = 0;
+      for (const p of g.paths) {
+        const A = g.links[p.from], B = g.links[p.to];
+        if (A.ring === B.ring) continue; // only joining and leaving
+        // The way it heads at each step of the movement, from the lane it leaves to the lane it joins.
+        const dirs = [endDirOf(A.line), ...p.line.slice(1).map((q, i) => sub(q, p.line[i])), startDirOf(B.line)].filter((d) => Math.hypot(...d) > 1e-6);
+        for (let i = 1; i < dirs.length; i++) {
+          const a = dirs[i - 1], b = dirs[i];
+          const turn = Math.atan2(cross(a, b), a[0] * b[0] + a[1] * b[1]);
+          expect(turn).toBeGreaterThan(-0.1); // never to the right (y is north: right is clockwise), beyond a few degrees
+        }
+        checked++;
+      }
+      expect(checked).toBeGreaterThanOrEqual(8);
+      // Ring nodes stay in order: every ring link is a short arc, not most of the way round.
+      for (const l of g.links) if (l.ring) expect(l.length).toBeLessThan(Math.PI * (control === 'roundabout' ? 15 : 4.5));
+    }
+  });
+
+  it('a roundabout joins every road that runs across its circle, not only through its centre', () => {
+    const roads = [
+      road('ew', [[-200, 0], [200, 0]], 'a-road'),
+      road('off', [[-200, 10], [200, 10]], 'b-road'), // across the circle, 10 m off-centre
+      road('past', [[-200, 30], [200, 30]], 'country'), // outside it (radius 20)
+    ];
+    const j = junction('r', 0, 0, { control: 'roundabout', roundaboutRadius: 20, islandRadius: 10 });
+    const arms = junctionArms(j, roads);
+    expect(arms.map((a) => a.roadId).sort()).toEqual(['ew', 'ew', 'off', 'off']);
+    // Its arms point to where it meets the circle (x = ±17.3, y = 10), not along the road.
+    for (const a of arms.filter((x) => x.roadId === 'off')) {
+      expect(Math.abs(a.dir[1] - 0.5)).toBeLessThan(0.05);
+      expect(Math.abs(Math.abs(a.dir[0]) - 0.866)).toBeLessThan(0.05);
+    }
+    // As a priority junction only the road through the point joins.
+    expect(junctionArms({ ...j, control: 'priority' }, roads).map((a) => a.roadId)).toEqual(['ew', 'ew']);
+
+    const g = build(doc(roads, [j]));
+    const ringNode = (n: number) => g.nodes[n].control === 'roundabout' && g.nodes[n].junctionId === 'r';
+    const off = linksOf(g, 'off');
+    expect(off.filter((l) => ringNode(l.to)).length).toBe(2); // both directions run in
+    expect(off.filter((l) => ringNode(l.from)).length).toBe(2); // and out
+    for (const l of off.filter((x) => ringNode(x.to))) {
+      expect(l.yields).toBe(true);
+      expect(l.paths.map((p) => g.links[g.paths[p].to].ring)).toEqual([true]);
+    }
+    for (const l of linksOf(g, 'past')) expect(ringNode(l.to) || ringNode(l.from)).toBe(false);
+  });
+
+  it('a reversed one-way road carries traffic the other way', () => {
+    const d = doc([road('ow', [[-200, 0], [200, 0]], 'link')]);
+    const east = linksOf(build(d), 'ow');
+    expect(east).toHaveLength(1);
+    expect(east[0].line[east[0].line.length - 1][0]).toBeGreaterThan(east[0].line[0][0]);
+    const west = linksOf(build(reverseRoadInDocument(d, 'ow')), 'ow');
+    expect(west).toHaveLength(1);
+    expect(west[0].line[west[0].line.length - 1][0]).toBeLessThan(west[0].line[0][0]);
   });
 
   it('signals group opposite approaches into phases', () => {
@@ -284,5 +357,49 @@ describe('a dual carriageway tapering into a single road', () => {
       const off = Math.min(...drawn.map((c) => nearestOnLine(c.xy, p).offset - c.half));
       expect(off).toBeLessThan(0.3);
     }
+  });
+});
+
+describe('simulation road graph – upgraded real roads', () => {
+  const osm = (id: string, pts: [number, number][], props: Record<string, unknown>) => ({ id, props, lines: [pts.map(([x, y]) => ll(x, y))] });
+  const main = osm('101', [[-200, 0], [-100, 0], [0, 0], [100, 0], [200, 0]], { class: 'secondary', name: 'Mill Lane' });
+  const side = osm('102', [[0, 0], [0, -80], [0, -160]], { class: 'minor' });
+  const onward = osm('103', [[200, 0], [400, -40]], { class: 'secondary' }); // bends away to the south
+  const upgraded = (d: DesignDocument) => buildRoadGraph({ origin: O, bounds: BOUNDS, osmRoads: [main, side, onward], doc: d });
+
+  it('an upgraded road replaces the real one and side roads stay joined', async () => {
+    const { upgradeOsmLine } = await import('../src/core/network/upgradeRoad');
+    const way = { osmId: 101, attributes: { class: 'secondary', name: 'Mill Lane' }, lines: main.lines };
+    const before = upgraded(doc([]));
+    expect(before.links.some((l) => l.spec.refId === '101')).toBe(true);
+    const r = upgradeOsmLine(doc([]), way, 0, 'up');
+    // Make it a dual carriageway: the side road still meets it.
+    const d = { ...r.doc, roads: r.doc.roads.map((x) => ({ ...x, properties: { ...x.properties, lanes: 2 } })) };
+    const g = upgraded(d);
+    expect(g.links.some((l) => l.spec.refId === '101')).toBe(false);
+    const ups = linksOf(g, 'up');
+    expect(ups.length).toBeGreaterThanOrEqual(4); // cut at the side road, both directions
+    const sideIn = g.links.find((l) => l.spec.refId === '102' && Math.hypot(...g.nodes[l.to].xy) < 15)!;
+    expect(sideIn).toBeDefined();
+    expect(connects(g, sideIn.id, 'up')).toBe(true);
+    expect(ups.some((l) => connects(g, l.id, '102'))).toBe(true);
+  });
+
+  it('an upgraded road made dual: the side road is left in / left out, and the real road it ends on carries on', async () => {
+    const { upgradeOsmLine } = await import('../src/core/network/upgradeRoad');
+    const { updateRoadProperties } = await import('../src/core/roadPresets');
+    const r = upgradeOsmLine(doc([]), { osmId: 101, attributes: { class: 'secondary' }, lines: main.lines }, 0, 'up');
+    const d = { ...r.doc, roads: r.doc.roads.map((x) => ({ ...x, properties: updateRoadProperties(updateRoadProperties(x.properties, { roadType: 'a-primary' }), { dual: true }) })) };
+    expect(d.roads[0].properties.dual && !d.roads[0].properties.curved).toBe(true);
+    const g = upgraded(d);
+    // No gap in the reserve at the side road: it joins one carriageway only, both ways.
+    const sideIn = g.links.find((l) => l.spec.refId === '102' && Math.hypot(...g.nodes[l.to].xy) < 15)!;
+    expect(g.links[sideIn.id].paths.map((p) => g.links[g.paths[p].to].spec.refId)).toEqual(['up']);
+    // Where the dual road ends on the real road, both carriageways join it.
+    const end = g.nodes.find((n) => Math.hypot(n.xy[0] - 200, n.xy[1]) < 3)!;
+    const upIn = end.in.find((l) => g.links[l].spec.refId === 'up')!;
+    const onIn = end.in.find((l) => g.links[l].spec.refId === '103')!;
+    expect(connects(g, upIn, '103')).toBe(true);
+    expect(connects(g, onIn, 'up')).toBe(true);
   });
 });

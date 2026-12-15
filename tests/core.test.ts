@@ -7,9 +7,9 @@ import { ROAD_TYPE_ORDER, createRoadProperties, deriveWidth, updateRoadPropertie
 import type { LngLat } from '../src/core/types';
 
 describe('road presets', () => {
-  it('provides all seven required road types', () => {
-    expect(ROAD_TYPE_ORDER.sort()).toEqual(
-      ['a-primary', 'a-road', 'b-road', 'country', 'motorway', 'service', 'slip'].sort(),
+  it('provides the road types (the seven required plus a one-way link road)', () => {
+    expect(ROAD_TYPE_ORDER.slice().sort()).toEqual(
+      ['a-primary', 'a-road', 'b-road', 'country', 'link', 'motorway', 'service', 'slip'].sort(),
     );
   });
 

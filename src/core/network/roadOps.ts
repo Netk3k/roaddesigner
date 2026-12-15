@@ -1,6 +1,6 @@
 import { newId } from '../id';
 import { mergeIntervals, complement, pointAt, crossings as lineCrossings, type Interval, type XY } from '../geometry/polyline';
-import type { LngLat, Road, StructureSpan } from '../types';
+import type { DesignDocument, LngLat, Road, StructureSpan } from '../types';
 import { controlPointDistances, roadGeometry } from './roadGeometry';
 
 /**
@@ -41,6 +41,47 @@ function shiftSpans(spans: StructureSpan[], a: number, b: number): StructureSpan
     .map((s) => ({ ...s, from: Math.max(s.from, a) - a, to: Math.min(s.to, b) - a }))
     .filter((s) => s.to - s.from > 0.5)
     .map((s, i) => ({ ...s, id: i === 0 ? s.id : newId('span') }));
+}
+
+/**
+ * The same road drawn the other way: a one-way road's traffic then runs the
+ * other way. Bridges and tunnels stay where they are.
+ */
+export function reverseRoad(road: Road): Road {
+  const length = roadGeometry(road).length;
+  return {
+    ...road,
+    controlPoints: road.controlPoints.slice().reverse(),
+    structures: road.structures
+      .map((s) => ({ ...s, from: Math.max(0, length - s.to), to: Math.min(length, length - s.from) }))
+      .reverse(),
+  };
+}
+
+/**
+ * Reverse a road in a design: its junction arms swap ends (`id:f` ↔ `id:b`),
+ * so turn bans, excluded arms and signal timings keep meaning the same arm.
+ */
+export function reverseRoadInDocument(doc: DesignDocument, id: string): DesignDocument {
+  const road = doc.roads.find((r) => r.id === id);
+  if (!road) return doc;
+  const f = `${id}:f`, b = `${id}:b`;
+  const swap = (arm: string) => (arm === f ? b : arm === b ? f : arm);
+  const mentions = (arm: string) => arm === f || arm === b;
+  return {
+    ...doc,
+    roads: doc.roads.map((r) => (r.id === id ? reverseRoad(r) : r)),
+    junctions: doc.junctions.map((j) => {
+      const keys = [...j.excludedArms, ...(j.bannedTurns ?? []).flatMap((t) => t.split('>')), ...Object.keys(j.signals?.green ?? {})];
+      if (!keys.some(mentions)) return j;
+      return {
+        ...j,
+        excludedArms: j.excludedArms.map(swap),
+        bannedTurns: j.bannedTurns?.map((t) => t.split('>').map(swap).join('>')),
+        signals: j.signals && { ...j.signals, green: Object.fromEntries(Object.entries(j.signals.green).map(([k, v]) => [swap(k), v])) },
+      };
+    }),
+  };
 }
 
 export function moveControlPoint(road: Road, index: number, p: LngLat): Road {

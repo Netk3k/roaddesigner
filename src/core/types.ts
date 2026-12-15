@@ -8,6 +8,7 @@ export type RoadTypeId =
   | 'b-road'
   | 'country'
   | 'slip'
+  | 'link'
   | 'service';
 
 /**
@@ -74,6 +75,11 @@ export interface Road {
   controlPoints: LngLat[];
   properties: RoadProperties;
   structures: StructureSpan[];
+  /**
+   * A real road made editable ("upgraded"): the OSM way it replaces. The real
+   * side roads that met it there keep meeting it.
+   */
+  upgradedFrom?: number;
 }
 
 export type JunctionControl = 'priority' | 'signals' | 'roundabout' | 'mini-roundabout';

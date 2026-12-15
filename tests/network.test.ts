@@ -5,10 +5,11 @@ import { haversine } from '../src/core/geometry/measure';
 import { buildJunctionShapes, junctionArms, type JunctionArm } from '../src/core/network/junctionGeometry';
 import { brushIntervals, createOsmEdit, removedIntervalsAlong, removeFromLines } from '../src/core/network/osmEdits';
 import { roadGeometry } from '../src/core/network/roadGeometry';
-import { addStructure, findCrossings, removeRoadIntervals, structuresForCrossings } from '../src/core/network/roadOps';
+import { addStructure, findCrossings, removeRoadIntervals, reverseRoadInDocument, structuresForCrossings } from '../src/core/network/roadOps';
 import { routeAlongRoads } from '../src/core/network/networkPath';
 import { parseRef, suggestRef } from '../src/core/network/roadNumbers';
 import { createRoadProperties } from '../src/core/roadPresets';
+import { roadFromOsm, roadTypeForOsm, upgradeOsmLine } from '../src/core/network/upgradeRoad';
 import type { Junction, LngLat, Road } from '../src/core/types';
 
 const O: LngLat = [-1.9, 52.48];
@@ -265,5 +266,103 @@ describe('shallow-angle connections (merges)', () => {
     const shapes = buildJunctionShapes(j, junctionArms(j, [main, slip], proj));
     expect(shapes.fills).toHaveLength(0);
     expect(shapes.kerbs).toHaveLength(0);
+  });
+});
+
+describe('one-way roads: reversing and link roads', () => {
+  it('a one-way link road joins like a slip road (one lane, one way, merges)', () => {
+    const p = createRoadProperties('link');
+    expect(p.oneway).toBe(true);
+    expect(p.ramp).toBe(true);
+    expect(p.dual).toBe(false);
+    expect(p.lanes).toBe(1);
+    expect(p.speedLimit).toBe(40);
+  });
+
+  it('reversing a road turns it round, keeps its bridges in place and keeps junction rules on the same arm', () => {
+    const r = addStructure(road('ow', [[0, 0], [200, 0]], 'link'), 'bridge', 40, 70);
+    const j = junction({
+      position: ll(200, 0), bannedTurns: ['ow:b>x:f'], excludedArms: ['ow:f'],
+      signals: { phasing: 'each', green: { 'ow:b': 25 }, allRed: 2 },
+    });
+    const other = junction({ id: 'k', position: ll(-500, 0), bannedTurns: ['p:f>q:b'] });
+    const doc = { roads: [r], junctions: [j, other], osmEdits: [] };
+    const next = reverseRoadInDocument(doc, 'ow');
+    const rr = next.roads[0];
+    expect(rr.controlPoints).toEqual(r.controlPoints.slice().reverse());
+    // The bridge is still 40–70 m from the original start: 130–160 m from the new one.
+    expect(rr.structures[0].from).toBeCloseTo(130, 1);
+    expect(rr.structures[0].to).toBeCloseTo(160, 1);
+    // The arm that was "back" is now "forward".
+    expect(next.junctions[0].bannedTurns).toEqual(['ow:f>x:f']);
+    expect(next.junctions[0].excludedArms).toEqual(['ow:b']);
+    expect(next.junctions[0].signals!.green).toEqual({ 'ow:f': 25 });
+    expect(next.junctions[1]).toBe(other); // untouched
+    // Twice is back where it started.
+    const again = reverseRoadInDocument(next, 'ow');
+    expect(again.roads[0].controlPoints).toEqual(r.controlPoints);
+    expect(again.junctions[0]).toEqual(j);
+  });
+});
+
+describe('upgrading real roads', () => {
+  const p = createLocalProjection([-1.9, 52.48]);
+  const line: LngLat[] = [[0, 0], [50, 0.2], [100, 0], [150, 10]].map((xy) => p.toLngLat(xy as XY));
+  const other: LngLat[] = [[0, 300], [100, 300]].map((xy) => p.toLngLat(xy as XY));
+
+  it('picks the road type from the real road class', () => {
+    expect(roadTypeForOsm({ class: 'motorway' })).toBe('motorway');
+    expect(roadTypeForOsm({ class: 'motorway', ramp: 1 })).toBe('slip');
+    expect(roadTypeForOsm({ class: 'primary', ramp: 1 })).toBe('link');
+    expect(roadTypeForOsm({ class: 'trunk' })).toBe('a-primary');
+    expect(roadTypeForOsm({ class: 'secondary' })).toBe('b-road');
+    expect(roadTypeForOsm({ class: 'minor' })).toBe('country');
+  });
+
+  it('follows the real road: course, class, name, number', () => {
+    const r = roadFromOsm(7, { class: 'primary', name: 'High St', ref: 'A4540' }, line, 'r1');
+    expect(r.upgradedFrom).toBe(7);
+    expect(r.properties.roadClass).toBe('primary');
+    expect(r.properties.name).toBe('High St');
+    expect(r.properties.ref).toBe('A4540');
+    expect(r.properties.curved).toBe(false);
+    expect(r.properties.oneway).toBe(false);
+    // Near-straight wobble is simplified away; the ends stay put.
+    expect(r.controlPoints.length).toBe(3);
+    expect(haversine(r.controlPoints[0], line[0])).toBeLessThan(0.01);
+    expect(haversine(r.controlPoints[2], line[3])).toBeLessThan(0.01);
+  });
+
+  it('one carriageway of a real dual road becomes a one-way road with half the dual lanes', () => {
+    const r = roadFromOsm(8, { class: 'trunk', oneway: 1 }, line);
+    expect(r.properties.oneway).toBe(true);
+    expect(r.properties.lanes).toBe(2);
+    const back = roadFromOsm(9, { class: 'minor', oneway: -1 }, line);
+    expect(back.properties.oneway).toBe(true);
+    expect(haversine(back.controlPoints[0], line[3])).toBeLessThan(0.01);
+  });
+
+  it('a real bridge keeps its bridge', () => {
+    const r = roadFromOsm(10, { class: 'secondary', brunnel: 'bridge' }, line);
+    expect(r.structures).toHaveLength(1);
+    expect(r.structures[0].kind).toBe('bridge');
+    expect(r.structures[0].from).toBe(0);
+    expect(r.structures[0].to).toBeGreaterThan(150);
+  });
+
+  it('hides only the upgraded line of the real road', () => {
+    const empty = { roads: [], junctions: [], osmEdits: [] };
+    const way = { osmId: 11, attributes: { class: 'secondary' }, lines: [line, other] };
+    const { doc, id } = upgradeOsmLine(empty, way, 0, 'up');
+    expect(id).toBe('up');
+    expect(doc.roads.map((r) => r.id)).toEqual(['up']);
+    expect(doc.osmEdits).toHaveLength(1);
+    expect(doc.osmEdits[0].original).toEqual([line, other]);
+    expect(doc.osmEdits[0].remaining).toEqual([other]);
+    // Upgrading the other line too leaves nothing of the real road.
+    const again = upgradeOsmLine(doc, { ...way, lines: doc.osmEdits[0].remaining }, 0, 'up2');
+    expect(again.doc.roads).toHaveLength(2);
+    expect(again.doc.osmEdits[0].remaining).toEqual([]);
+    expect(again.doc.osmEdits[0].original).toEqual([line, other]);
   });
 });

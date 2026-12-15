@@ -165,7 +165,8 @@ export class MapController {
       if (state.tool !== prev.tool) this.setTool(state.tool);
       else if (
         docChanged || state.drawType !== prev.drawType || state.toolOptions !== prev.toolOptions ||
-        state.selectedRoadId !== prev.selectedRoadId || state.selectedJunctionId !== prev.selectedJunctionId
+        state.selectedRoadId !== prev.selectedRoadId || state.selectedJunctionId !== prev.selectedJunctionId ||
+        state.selectedOsm !== prev.selectedOsm
       ) this.activeTool?.refresh?.();
     });
   }

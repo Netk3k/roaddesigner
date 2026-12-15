@@ -6,7 +6,7 @@ import { DEFAULT_TRAFFIC_VIEW, SWITCH_ZOOM_RANGE, type TrafficView } from '../ma
 import { INCIDENTS_OFF, type IncidentSettings } from '../sim/events/incidents';
 import type { BreakdownOptions, ClosureOptions, CollisionOptions, EmergencyOptions, EventTiming, PursuitOptions, RoadworksOptions, ScenarioOptions, TrafficEventDef, TrafficEventStatus, TrafficEventType } from '../sim/events/types';
 import {
-  EMPTY_DOCUMENT, type Basemap, type DesignDocument, type Junction, type LngLat, type MapViewState, type Project,
+  EMPTY_DOCUMENT, type Basemap, type DesignDocument, type Junction, type LngLat, type MapViewState, type OsmRoadAttributes, type Project,
   type Road, type RoadProperties, type RoadTypeId,
 } from '../core/types';
 
@@ -113,6 +113,13 @@ export interface Notice {
   text: string;
 }
 
+/** A real-world road under a click: the OSM way, where it was clicked, and what it is. */
+export interface SelectedOsm {
+  osmId: number;
+  at: LngLat;
+  attributes: OsmRoadAttributes;
+}
+
 export interface AppState {
   history: History<DesignDocument>;
   /** Document as of the last save/load; dirty when it differs from present. */
@@ -120,6 +127,8 @@ export interface AppState {
   project: ProjectMeta;
   selectedRoadId: string | null;
   selectedJunctionId: string | null;
+  /** A real-world road picked with the select tool (to upgrade or remove it). */
+  selectedOsm: SelectedOsm | null;
   tool: ToolId;
   drawType: RoadTypeId;
   toolOptions: ToolOptions;
@@ -160,6 +169,7 @@ export interface AppState {
   deleteRoad(id: string): void;
   selectRoad(id: string | null): void;
   selectJunction(id: string | null): void;
+  selectOsm(pick: SelectedOsm | null): void;
   updateJunction(id: string, patch: Partial<Junction>, coalesceKey?: string): void;
   deleteJunction(id: string): void;
   undo(): void;
@@ -214,6 +224,7 @@ export const useAppStore = create<AppState>()((set, get) => {
     project: freshProjectMeta(),
     selectedRoadId: null,
     selectedJunctionId: null,
+    selectedOsm: null,
     tool: 'select',
     drawType: 'a-road',
     toolOptions: {
@@ -286,8 +297,9 @@ export const useAppStore = create<AppState>()((set, get) => {
       keepSelectionValid();
     },
 
-    selectRoad: (selectedRoadId) => set({ selectedRoadId, selectedJunctionId: null }),
-    selectJunction: (selectedJunctionId) => set({ selectedJunctionId, selectedRoadId: null }),
+    selectRoad: (selectedRoadId) => set({ selectedRoadId, selectedJunctionId: null, selectedOsm: null }),
+    selectJunction: (selectedJunctionId) => set({ selectedJunctionId, selectedRoadId: null, selectedOsm: null }),
+    selectOsm: (selectedOsm) => set({ selectedOsm, selectedRoadId: null, selectedJunctionId: null }),
 
     updateJunction: (id, patch, coalesceKey) => {
       edit((doc) => {
@@ -323,6 +335,7 @@ export const useAppStore = create<AppState>()((set, get) => {
         project: freshProjectMeta(),
         selectedRoadId: null,
         selectedJunctionId: null,
+        selectedOsm: null,
         draft: null,
       }),
 
@@ -333,6 +346,7 @@ export const useAppStore = create<AppState>()((set, get) => {
         project: { id: p.id, name: p.name, createdAt: p.createdAt, savedAt: p.updatedAt },
         selectedRoadId: null,
         selectedJunctionId: null,
+        selectedOsm: null,
         draft: null,
         mapOptions: p.basemap ? { ...get().mapOptions, basemap: p.basemap } : get().mapOptions,
       }),
