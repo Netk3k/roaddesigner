@@ -977,7 +977,7 @@ async function fixes() {
     await page.click(`[data-testid=preset-${type}]`);
     await page.selectOption('[data-testid=opt-crossing]', crossing);
     const n = (await roadsNow()).length;
-    for (const p of pts) await clickLL(p);
+    for (const p of pts) { await clickLL(p); if (process.env.E2E_DEBUG) console.log('draft', JSON.stringify(await storeState((s) => s.draft))); }
     await page.keyboard.press('Enter');
     await page.waitForFunction((n) => window.__roadDesigner.store.getState().history.present.roads.length === n + 1, n, { timeout: 30000 })
       .catch(async (e) => { await shot('dbg-draw'); console.log(JSON.stringify(await storeState((s) => ({ roads: s.history.present.roads.length, draft: s.draft, busy: s.busy, tool: s.tool, notes: s.notifications })))); throw e; });
@@ -1015,6 +1015,74 @@ async function fixes() {
   await page.click('[data-testid=prop-reverse]');
   const flipped = (await roadsNow()).find((r) => r.id === link.id);
   check('Reverse direction flips a one-way road', canonical(flipped.controlPoints) === canonical(link.controlPoints.slice().reverse()));
+  await page.keyboard.press('Escape');
+
+  // ---- Roundabout tool: ground and overhead ------------------------------------------
+  await page.evaluate(() => window.__roadDesigner.store.getState().newProject());
+  await jump(O, 17);
+  const mw = await draw('motorway', [at(-150, 0), at(150, 0)]);
+  await page.click('[data-testid=tool-roundabout]');
+  await page.waitForSelector('[data-testid=roundabout-options]');
+  await page.fill('[data-testid=rb-opt-radius]', '30');
+  await page.fill('[data-testid=rb-opt-island]', '20');
+  await page.click('[data-testid=rb-opt-level-overhead]');
+  await clickLL(at(0, 0));
+  await page.waitForFunction(() => window.__roadDesigner.store.getState().history.present.junctions.length === 1, null, { timeout: 30000 });
+  await notBusy();
+  doc = await docState();
+  const over = doc.junctions[0];
+  check('Roundabout tool places a roundabout with no roads (overhead, chosen size)', over.control === 'roundabout' && over.overhead === true
+    && over.roundaboutRadius === 30 && over.islandRadius === 20 && over.osmArms.length === 0
+    && (await page.locator('[data-testid=junction-arm]').count()) === 0,
+  `${await page.locator('[data-testid=junction-arm]').count()} arms (the motorway passes beneath)`);
+  // Slip roads drawn onto the ring become its arms.
+  await draw('country', [at(-20, 110), at(-4, 33)]);
+  await draw('country', [at(20, -110), at(4, -33)]);
+  doc = await docState();
+  const ends = doc.roads.slice(1).map((r) => r.controlPoints[r.controlPoints.length - 1]);
+  const fromCentre = ends.map((e) => Math.hypot((e[0] - O[0]) * 111320 * Math.cos((O[1] * Math.PI) / 180), (e[1] - O[1]) * 111320));
+  await page.click('[data-testid=tool-select]');
+  await clickLL(at(0, 25));
+  await page.waitForSelector('[data-testid=junction-panel]');
+  const overArms = await page.locator('[data-testid=junction-arm]').count();
+  check('Roads drawn onto the ring snap to it and become arms', overArms === 2 && fromCentre.every((d) => d > 25 && d < 31),
+    `${overArms} arms, ends ${fromCentre.map((d) => d.toFixed(1)).join(' / ')} m from the centre`);
+  const deck = await page.evaluate(() => window.__roadDesigner.controller.map
+    .queryRenderedFeatures({ layers: ['rd-junction-ring-bridge'] }).length);
+  check('Overhead roundabout is drawn at bridge level over the motorway', deck > 0 && (await roadsNow()).find((r) => r.id === mw.id).structures.length === 0);
+  await page.keyboard.press('Escape');
+  await jump(O, 17.6);
+  await shot('63-overhead-roundabout-interchange');
+  await page.click('[data-testid=traffic-toggle]');
+  await page.waitForFunction(() => {
+    const s = window.__roadDesigner.store.getState().trafficStatus;
+    return s.state === 'running' && s.vehicles > 5;
+  }, null, { timeout: 90000 });
+  // Vehicles on the ring are drawn on the bridge deck (raised), over the motorway.
+  let raised = 0;
+  for (let t = 0; t < 60 && !raised; t++) {
+    await page.waitForTimeout(500);
+    raised = await page.evaluate(() => {
+      const f = window.__roadDesigner.controller.traffic.layer?.frame;
+      let n = 0;
+      for (let i = 0; i < (f?.count ?? 0); i++) if (f.data[i * 9 + 8] & 2) n++;
+      return n;
+    });
+  }
+  await shot('64-overhead-roundabout-traffic');
+  await page.click('[data-testid=traffic-toggle]');
+  check('Live traffic: vehicles on the overhead ring ride on its bridge deck', raised > 0, `${raised} vehicle(s) on the deck`);
+  // Ground: a roundabout placed on the motorway joins it.
+  await page.click('[data-testid=undo]');
+  await page.click('[data-testid=undo]');
+  await page.click('[data-testid=undo]');
+  await page.click('[data-testid=tool-roundabout]');
+  await page.click('[data-testid=rb-opt-level-ground]');
+  await clickLL(at(0, 0));
+  await page.waitForFunction(() => window.__roadDesigner.store.getState().history.present.junctions.length === 1, null, { timeout: 30000 });
+  await notBusy();
+  const groundArms = await page.locator('[data-testid=junction-arm]').count();
+  check('A ground roundabout placed on a road joins it as two arms', groundArms === 2, `${groundArms} arms`);
   await page.keyboard.press('Escape');
 
   // ---- Upgrading a real road ----------------------------------------------------------
@@ -1113,7 +1181,24 @@ async function fixes() {
     await page.waitForTimeout(500);
     onIt = Math.max(onIt, await nearRoad(upgraded.controlPoints));
   }
-  check('Live traffic runs with the upgraded road', onIt > 0, `${onIt} vehicles near it`);
+  // The simulated network (its links, as the density overlay draws them) runs along the upgraded road.
+  const alongIt = await page.evaluate((pts) => {
+    const m = window.__roadDesigner.controller.map;
+    const line = pts.map((p) => m.project(p));
+    const near = (q) => line.some((a, i) => {
+      if (!i) return false;
+      const b = line[i - 1], dx = b.x - a.x, dy = b.y - a.y;
+      const t = Math.max(0, Math.min(1, ((q.x - a.x) * dx + (q.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+      return Math.hypot(q.x - a.x - t * dx, q.y - a.y - t * dy) < 20;
+    });
+    const ids = new Set();
+    for (const f of m.querySourceFeatures('rd-traffic-density')) {
+      const parts = f.geometry.type === 'MultiLineString' ? f.geometry.coordinates : [f.geometry.coordinates];
+      for (const c of parts) if (c.length >= 2 && near(m.project(c[Math.floor(c.length / 2)])) && near(m.project(c[0]))) ids.add(f.id);
+    }
+    return ids.size;
+  }, upgraded.controlPoints);
+  check('Live traffic runs on the upgraded road', alongIt >= 2, `${alongIt} simulated carriageway links along it, ${onIt} vehicle(s) seen on it`);
   await page.click('[data-testid=traffic-toggle]');
   await page.click('[data-testid=undo]');
   await page.click('[data-testid=undo]');

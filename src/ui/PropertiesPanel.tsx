@@ -3,7 +3,7 @@ import { JunctionPanel } from './panels/JunctionPanel';
 import { OsmRoadPanel } from './panels/OsmRoadPanel';
 import { ProjectOverview } from './panels/Overview';
 import { RoadPanel } from './panels/RoadPanel';
-import { DrawOptions, RemoveOptions, ToolHelp } from './panels/ToolOptions';
+import { DrawOptions, RemoveOptions, RoundaboutOptions, ToolHelp } from './panels/ToolOptions';
 
 /** Right-hand panel: options for the active tool, then the current selection. */
 export function PropertiesPanel() {
@@ -19,6 +19,7 @@ export function PropertiesPanel() {
     <aside className="panel" data-testid="properties-panel">
       {tool === 'draw' && <DrawOptions />}
       {tool === 'remove' && <RemoveOptions />}
+      {tool === 'roundabout' && <RoundaboutOptions />}
       {tool === 'edit' && !selection && (
         <ToolHelp title="Edit road">
           Click a designed road to edit it. Drag white handles to move points, drag blue midpoints to add a point,

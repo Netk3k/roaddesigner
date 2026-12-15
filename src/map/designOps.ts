@@ -1,7 +1,7 @@
 import type { Map as MlMap } from 'maplibre-gl';
 import { haversine } from '../core/geometry/measure';
 import { newId } from '../core/id';
-import { classRank, defaultCornerRadius, isRoundabout, junctionArms } from '../core/network/junctionGeometry';
+import { classRank, defaultCornerRadius, isOverhead, isRoundabout, junctionArms } from '../core/network/junctionGeometry';
 import { brushIntervals, createOsmEdit, lineNearest, removeFromLines, restoreOsmRoad, upsertOsmEdit } from '../core/network/osmEdits';
 import { roadGeometry } from '../core/network/roadGeometry';
 import { upgradeOsmLine } from '../core/network/upgradeRoad';
@@ -207,10 +207,11 @@ export function scheduleRoundaboutArms(map: MlMap, junctionId: string, delay = 3
 export async function captureRoundaboutArms(map: MlMap, junctionId: string): Promise<void> {
   const doc = store.getState().history.present;
   const j = doc.junctions.find((x) => x.id === junctionId);
-  if (!j || !isRoundabout(j)) return;
+  // (An overhead roundabout doesn't join the real roads beneath it.)
+  if (!j || !isRoundabout(j) || isOverhead(j)) return;
   const found = await osmArmsAt(map, doc, j.position, j.roundaboutRadius);
   const now = store.getState().history.present.junctions.find((x) => x.id === junctionId);
-  if (!now || !isRoundabout(now)) return;
+  if (!now || !isRoundabout(now) || isOverhead(now)) return;
   // (Nothing found: the map data isn't loaded there; keep what it had.)
   const merged = found.length ? found : now.osmArms;
   const same = merged.length === now.osmArms.length && merged.every((a, i) => {
@@ -218,6 +219,44 @@ export async function captureRoundaboutArms(map: MlMap, junctionId: string): Pro
     return b && a.id === b.id && Math.abs(a.bearing - b.bearing) < 0.5;
   });
   if (!same) store.getState().updateJunction(junctionId, { osmArms: merged }, 'rbArms');
+}
+
+/**
+ * Place a roundabout on its own (Roundabout tool), with the tool's size.
+ * At ground level every road across its circle joins it; an overhead one
+ * sits on a bridge over the roads beneath, and roads drawn onto its ring
+ * afterwards become its arms.
+ */
+export async function placeRoundabout(map: MlMap, position: LngLat): Promise<string> {
+  const s = store.getState();
+  const doc = s.history.present;
+  const near = existingJunctionNear(doc, position);
+  if (near) {
+    s.selectJunction(near.id);
+    s.notify('There is already a junction here – change it to a roundabout in the panel.');
+    return near.id;
+  }
+  const o = s.toolOptions;
+  const R = Math.max(6, o.roundaboutRadius);
+  const island = Math.min(o.roundaboutIsland, R - 3);
+  const overhead = o.roundaboutOverhead;
+  const arms = overhead ? [] : await osmArmsAt(map, doc, position, R);
+  let created: Junction | null = null;
+  store.getState().applyDoc((d) => {
+    // At ground level the roads here meet it at grade; overhead, they pass beneath.
+    const roads = overhead ? d.roads : atGradeAt(d.roads, position, R);
+    const base = withDefaultRadius(newJunction(position, arms), roads);
+    created = { ...base, control: 'roundabout', roundaboutRadius: R, islandRadius: island, ...(overhead ? { overhead: true } : {}) };
+    return { ...d, roads, junctions: [...d.junctions, created] };
+  });
+  const j = created as Junction | null;
+  if (!j) return '';
+  store.getState().selectJunction(j.id);
+  const n = junctionArms(j, store.getState().history.present.roads).length;
+  store.getState().notify(overhead
+    ? 'Overhead roundabout placed – draw slip roads onto its ring to join it'
+    : n ? `Roundabout placed – ${n} road arm${n === 1 ? '' : 's'} join it` : 'Roundabout placed – draw roads onto its ring to join it');
+  return j.id;
 }
 
 /** Remove a whole real road (OSM way). */

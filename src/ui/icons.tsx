@@ -23,6 +23,9 @@ export const IconBridge = (p: SVGProps<SVGSVGElement>) => (
 export const IconDelete = (p: SVGProps<SVGSVGElement>) => (
   <svg {...base(p)}><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" /></svg>
 );
+export const IconRoundabout = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><circle cx="12" cy="12" r="6.5" /><circle cx="12" cy="12" r="2.5" /><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22" /></svg>
+);
 export const IconJunction = (p: SVGProps<SVGSVGElement>) => (
   <svg {...base(p)}><path d="M12 2v20M2 12h20" /><circle cx="12" cy="12" r="3.5" /></svg>
 );

@@ -403,3 +403,36 @@ describe('simulation road graph – upgraded real roads', () => {
     expect(connects(g, onIn, 'up')).toBe(true);
   });
 });
+
+describe('simulation road graph – overhead roundabouts', () => {
+  const mway = road('m', [[-400, 0], [400, 0]], 'motorway', { dual: true });
+  // Slip roads drawn onto the ring (ending just inside its edge) north and south.
+  const north = road('n', [[0, 200], [0, 34]], 'country');
+  const south = road('s', [[0, -200], [0, -34]], 'country');
+  const rb = (overhead: boolean) => junction('rb', 0, 0, { control: 'roundabout', roundaboutRadius: 35, islandRadius: 25, overhead });
+
+  it('joins only the roads that end at its ring; the road beneath passes under', () => {
+    const arms = (overhead: boolean) => junctionArms(rb(overhead), [mway, north, south]).map((a) => a.roadId).sort();
+    expect(arms(false)).toEqual(['m', 'm', 'n', 's']);
+    expect(arms(true)).toEqual(['n', 's']);
+  });
+
+  it('its ring is a bridge, not connected to the motorway beneath', () => {
+    const g = build(doc([mway, north, south], [rb(true)]));
+    const ring = g.links.filter((l) => l.ring);
+    expect(ring.length).toBe(4);
+    expect(ring.every((l) => linkLevel(l, 0) === 1 && linkLevel(l, l.length) === 1)).toBe(true);
+    // The motorway runs straight through underneath: no way between it and the ring.
+    const m = linksOf(g, 'm');
+    expect(m.length).toBe(2);
+    expect(m.some((l) => l.paths.some((p) => g.links[g.paths[p].to].ring))).toBe(false);
+    expect(ring.some((l) => l.paths.some((p) => g.links[g.paths[p].to].spec.refId === 'm'))).toBe(false);
+    // The slip roads join the ring.
+    const nIn = linksOf(g, 'n').find((l) => g.nodes[l.to].xy[1] > 0 && Math.hypot(...g.nodes[l.to].xy) < 40)!;
+    expect(nIn.paths.every((p) => g.links[g.paths[p].to].ring)).toBe(true);
+    expect(ring.some((l) => l.paths.some((p) => g.links[g.paths[p].to].spec.refId === 's'))).toBe(true);
+    // On the ground the motorway would be cut and join the ring.
+    const ground = build(doc([mway, north, south], [rb(false)]));
+    expect(linksOf(ground, 'm').some((l) => l.paths.some((p) => ground.links[ground.paths[p].to].ring))).toBe(true);
+  });
+});

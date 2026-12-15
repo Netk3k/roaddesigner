@@ -69,6 +69,15 @@ export function JunctionPanel({ junction: j }: { junction: Junction }) {
           </Field>
         </div>
       )}
+      {j.control === 'roundabout' && (
+        <Check testId="junction-overhead" checked={!!j.overhead} onChange={(v) => {
+          // Overhead: off the road beneath (its real arms go); back on the ground: everything across it joins again.
+          set(v ? { overhead: true, osmArms: [] } : { overhead: undefined });
+          if (!v) recapture();
+        }}>
+          Overhead (on a bridge over the road beneath)
+        </Check>
+      )}
 
       <Check testId="junction-markings" checked={j.markings} onChange={(markings) => set({ markings })}>
         Road markings ({j.control === 'signals' ? 'stop lines' : 'give-way lines'})

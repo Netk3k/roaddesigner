@@ -3,7 +3,7 @@ import { cumulative, densify, offsetLineIdx, pointAt, slice, type Interval, type
 import { mixColour, profileAt, roadTapers, type Profile, type RoadTapers } from '../core/network/roadBlend';
 import { casingColour, mapColour } from '../core/osmRoadClasses';
 import { plateFor } from '../core/network/plates';
-import { classRank, junctionShapesLngLat } from '../core/network/junctionGeometry';
+import { classRank, isOverhead, junctionShapesLngLat } from '../core/network/junctionGeometry';
 import { roadGeometry } from '../core/network/roadGeometry';
 import { osmRoadWidth } from '../core/osmRoadClasses';
 import type { DesignDocument, Road, RoadProperties, StructureSpan } from '../core/types';
@@ -254,6 +254,8 @@ export function junctionFeatures(doc: DesignDocument): FC {
     let own = junctionCache.get(result);
     if (!own) {
       own = oneJunction(j.id, result.shapes, result.toLL);
+      // An overhead roundabout is drawn at bridge level, over the roads beneath.
+      if (isOverhead(j)) for (const f of own) f.properties = { ...f.properties, level: 'bridge' };
       junctionCache.set(result, own);
     }
     for (const f of own) features.push(f);

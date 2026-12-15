@@ -4,13 +4,14 @@ import type { FilterSpecification, GeoJSONSource, Map as MlMap, MapGeoJSONFeatur
 import { DEFAULT_VIEW } from '../config/mapProviders';
 import { hiddenOsmIds } from '../core/network/osmEdits';
 import { nearestOnLine } from '../core/geometry/polyline';
-import { pixelsPerMetre } from '../core/geometry/projection';
+import { createLocalProjection, pixelsPerMetre } from '../core/geometry/projection';
+import { isRoundabout } from '../core/network/junctionGeometry';
 import { roadGeometry } from '../core/network/roadGeometry';
 import { ROAD_PRESETS } from '../core/roadPresets';
 import type { DesignDocument, LngLat, MapViewState, Road } from '../core/types';
 import { useAppStore, type AppState, type ToolId } from '../state/store';
 import {
-  JUNCTION_FILL, JUNCTION_ISLAND, JUNCTION_RING, JUNCTION_SOURCE, LABEL_SOURCE, NETWORK_SOURCE, SELECTION_SOURCE, OSM_LAYER_BASE_FILTERS,
+  JUNCTION_FILL, JUNCTION_ISLAND, JUNCTION_ISLAND_BRIDGE, JUNCTION_RING, JUNCTION_RING_BRIDGE, JUNCTION_SOURCE, LABEL_SOURCE, NETWORK_SOURCE, SELECTION_SOURCE, OSM_LAYER_BASE_FILTERS,
   OSM_TILE_ROAD_LAYERS, RD_FILL_LAYERS, applyNetworkAppearance, osmLayerId, updateNetworkScale, withHiddenIdsByZoom,
 } from './layers/network';
 import { OVERLAY_HANDLE_LAYERS, OVERLAY_SOURCE, overlayLayers, updateOverlayScale } from './layers/overlay';
@@ -23,6 +24,7 @@ import { PLATE_ORDER, type Plate } from '../core/network/plates';
 import { SignalHeads } from './layers/signalHeads';
 import { SATELLITE_LAYER, composeStyle, type ComposedStyle } from './style';
 import { BridgeTool } from './tools/bridgeTool';
+import { RoundaboutTool } from './tools/roundaboutTool';
 import { DrawRoadTool } from './tools/drawRoadTool';
 import { EditTool } from './tools/editTool';
 import { JunctionTool } from './tools/junctionTool';
@@ -144,6 +146,7 @@ export class MapController {
       edit: new EditTool(ctx),
       remove: new RemoveTool(ctx),
       junction: new JunctionTool(ctx),
+      roundabout: new RoundaboutTool(ctx),
       bridge: new BridgeTool(ctx),
     };
 
@@ -294,7 +297,7 @@ export class MapController {
   private hitTestJunction(p: Pt): string | null {
     const h = this.hitTestHandle(p);
     if (h?.role === 'junction' && h.id) return h.id;
-    const f = this.map.queryRenderedFeatures([p.x, p.y], { layers: [JUNCTION_ISLAND, JUNCTION_RING, JUNCTION_FILL] })[0];
+    const f = this.map.queryRenderedFeatures([p.x, p.y], { layers: [JUNCTION_ISLAND_BRIDGE, JUNCTION_RING_BRIDGE, JUNCTION_ISLAND, JUNCTION_RING, JUNCTION_FILL] })[0];
     const id = f?.properties?.junctionId;
     return typeof id === 'string' ? id : null;
   }
@@ -326,6 +329,17 @@ export class MapController {
     for (const j of doc.junctions) {
       const d = dist(j.position);
       if (d < SNAP_JUNCTION_PX && (!bestJ || d < bestJ.d)) bestJ = { id: j.id, d, pos: j.position };
+      if (!isRoundabout(j) || bestJ?.id === j.id) continue;
+      // Onto a roundabout's ring: the road ends just inside its outer edge, pointing at the centre.
+      const local = createLocalProjection(j.position);
+      const c = this.map.project(j.position), e = this.map.project(local.toLngLat([j.roundaboutRadius, 0]));
+      const rPx = Math.hypot(e.x - c.x, e.y - c.y);
+      if (d < rPx + SNAP_JUNCTION_PX && (!bestJ || d - rPx < bestJ.d)) {
+        const v = local.toLocal(at(p));
+        const len = Math.hypot(v[0], v[1]) || 1;
+        const r = Math.max(0, j.roundaboutRadius - 1);
+        bestJ = { id: j.id, d: Math.max(0, d - rPx), pos: local.toLngLat([(v[0] / len) * r, (v[1] / len) * r]) };
+      }
     }
     if (bestJ) return { kind: 'junction', point: bestJ.pos, targetId: bestJ.id };
 

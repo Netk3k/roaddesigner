@@ -1,6 +1,6 @@
 import type { ComponentType, SVGProps } from 'react';
 import { useAppStore, type ToolId } from '../state/store';
-import { IconBridge, IconDraw, IconEdit, IconJunction, IconRemove, IconSelect } from './icons';
+import { IconBridge, IconDraw, IconEdit, IconJunction, IconRemove, IconRoundabout, IconSelect } from './icons';
 
 interface ToolDef {
   id: ToolId;
@@ -16,6 +16,7 @@ export const TOOLS: ToolDef[] = [
   { id: 'edit', label: 'Edit road (move / insert / delete points)', short: 'Edit', key: 'E', Icon: IconEdit },
   { id: 'remove', label: 'Remove roads (whole / section / brush)', short: 'Remove', key: 'X', Icon: IconRemove },
   { id: 'junction', label: 'Create junction', short: 'Junction', key: 'J', Icon: IconJunction },
+  { id: 'roundabout', label: 'Place a roundabout (ground or overhead)', short: 'R’bout', key: 'O', Icon: IconRoundabout },
   { id: 'bridge', label: 'Bridge / tunnel', short: 'Bridge', key: 'B', Icon: IconBridge },
 ];
 

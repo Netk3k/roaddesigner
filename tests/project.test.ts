@@ -36,6 +36,13 @@ const project: Project = {
 };
 
 describe('project file', () => {
+  it('keeps overhead roundabouts', () => {
+    const j0 = project.document.junctions[0];
+    const p2: Project = { ...project, document: { ...project.document, junctions: [{ ...j0, overhead: true }] } };
+    expect(parseProject(JSON.parse(JSON.stringify(serializeProject(p2)))).document.junctions[0].overhead).toBe(true);
+    expect(parseProject(JSON.parse(JSON.stringify(serializeProject(project)))).document.junctions[0].overhead).toBeUndefined();
+  });
+
   it('keeps which real road a designed road upgraded', () => {
     const upgraded: Project = {
       ...project,

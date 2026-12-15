@@ -165,6 +165,45 @@ export function RemoveOptions() {
   );
 }
 
+export function RoundaboutOptions() {
+  const o = useAppStore((s) => s.toolOptions);
+  const set = useAppStore((s) => s.setToolOptions);
+  return (
+    <div className="panel-content" data-testid="roundabout-options">
+      <div className="panel-head"><h2>Place roundabout</h2></div>
+      <p className="help">
+        Click anywhere to place a roundabout with no roads attached, then draw roads onto its ring to join them.
+      </p>
+      <div className="grid2">
+        <Field label="Outer radius">
+          <NumberInput testId="rb-opt-radius" value={o.roundaboutRadius} min={6} max={150} step={0.5} unit="m"
+            onChange={(v) => set({ roundaboutRadius: v, roundaboutIsland: Math.min(o.roundaboutIsland, v - 3) })} />
+        </Field>
+        <Field label="Island radius">
+          <NumberInput testId="rb-opt-island" value={o.roundaboutIsland} min={0.5} max={Math.max(1, o.roundaboutRadius - 3)} step={0.5} unit="m"
+            onChange={(v) => set({ roundaboutIsland: v })} />
+        </Field>
+      </div>
+      <Field label="Level">
+        <Segmented<'ground' | 'overhead'>
+          testId="rb-opt-level"
+          value={o.roundaboutOverhead ? 'overhead' : 'ground'}
+          onChange={(v) => set({ roundaboutOverhead: v === 'overhead' })}
+          options={[
+            { value: 'ground', label: 'Ground', title: 'At grade: every road across the circle joins it' },
+            { value: 'overhead', label: 'Overhead', title: 'On a bridge over the road beneath (grade-separated interchange)' },
+          ]}
+        />
+      </Field>
+      <p className="help subtle">
+        {o.roundaboutOverhead
+          ? 'Overhead: the ring sits on a bridge over the road beneath, which carries on underneath. Draw slip roads onto the ring to make an interchange.'
+          : 'Ground: roads that run across the circle are cut at the ring and join it as arms.'}
+      </p>
+    </div>
+  );
+}
+
 export function ToolHelp({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="panel-content tool-help">

@@ -2,7 +2,7 @@ import { createLocalProjection } from '../../core/geometry/projection';
 import {
   add, cross, cumulative, densify, dist, dot, nearestOnLine, norm, offsetLine, perp, pointAt, scale, slice, sub,
 } from '../../core/geometry/polyline';
-import { isRoundabout, joinReach, junctionArms, type JunctionArm } from '../../core/network/junctionGeometry';
+import { isOverhead, isRoundabout, joinReach, junctionArms, type JunctionArm } from '../../core/network/junctionGeometry';
 import { roadGeometry } from '../../core/network/roadGeometry';
 import { profileAt, roadTapers } from '../../core/network/roadBlend';
 import { DEFAULT_GREEN, turnKey, type DesignDocument, type Junction, type LngLat } from '../../core/types';
@@ -344,9 +344,12 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
     const arms = junctionArms(j, doc.roads);
     armsOf.set(j.id, arms);
     const excludedOsm = j.osmArms.filter((a) => j.excludedArms.includes(a.id));
-    // (Every road that runs across a roundabout joins it.)
+    // (Every road that runs across a roundabout joins it; an overhead one only
+    // the designed roads that end at it, as its arms say.)
     const round = isRoundabout(j);
+    const overhead = isOverhead(j);
     for (const L of lines) {
+      if (overhead && !L.roadId) continue;
       const tol = round ? Math.max(3, joinReach(j, halfWidth(L.spec))) : Math.max(3, halfWidth(L.spec) * 0.75);
       const near = nearestOnLine(L.xy, P, L.cum);
       if (near.offset > tol) continue;
@@ -492,11 +495,14 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
     }
   });
 
-  // Designed roundabouts: replace the centre node by a ring.
+  // Designed roundabouts: replace the centre node by a ring (on a bridge when overhead).
+  const raisedRing = new Set<number>();
   for (const nd of nodes.slice()) {
     if (nd.control !== 'roundabout' || !nd.junctionId) continue;
     const j = doc.junctions.find((x) => x.id === nd.junctionId)!;
+    const first = links.length;
     buildRing(nd, j, nodes, links, makeLink);
+    if (isOverhead(j)) for (let k = first; k < links.length; k++) if (links[k].ring) raisedRing.add(k);
   }
 
   // Designed slip roads are drawn to the centreline of a dual carriageway:
@@ -623,6 +629,8 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
 
   // 8. Bridge and tunnel levels -----------------------------------------------------------------
   assignLevels(links, paths, structs);
+  for (const k of raisedRing) links[k].levels = [0, links[k].length, 1];
+  if (raisedRing.size) for (const P of paths) if (raisedRing.has(P.from) && raisedRing.has(P.to)) P.level = 1;
 
   return { origin: input.origin, bounds: rect, nodes, links, paths };
 }

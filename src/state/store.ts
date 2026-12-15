@@ -10,7 +10,7 @@ import {
   type Road, type RoadProperties, type RoadTypeId,
 } from '../core/types';
 
-export type ToolId = 'select' | 'draw' | 'edit' | 'remove' | 'junction' | 'bridge';
+export type ToolId = 'select' | 'draw' | 'edit' | 'remove' | 'junction' | 'roundabout' | 'bridge';
 export type DrawMode = 'dot' | 'freehand';
 export type CrossingMode = 'bridge' | 'tunnel' | 'junction' | 'none';
 export type RemoveMode = 'whole' | 'section' | 'brush';
@@ -30,6 +30,10 @@ export interface ToolOptions {
   brushRadius: number;
   /** New roads are dual carriageways (two parallel one-way carriageways). */
   dual: boolean;
+  /** Roundabout tool: outer and island radius (m), and ground level or overhead (bridge level). */
+  roundaboutRadius: number;
+  roundaboutIsland: number;
+  roundaboutOverhead: boolean;
 }
 
 export interface MapOptions {
@@ -230,6 +234,7 @@ export const useAppStore = create<AppState>()((set, get) => {
     toolOptions: {
       drawMode: 'dot', smooth: true, crossingMode: 'bridge', snap: true, autoNumber: true,
       removeMode: 'whole', brushRadius: 15, dual: false,
+      roundaboutRadius: 25, roundaboutIsland: 16, roundaboutOverhead: false,
     },
     draft: null,
     mapOptions: { basemap: 'streets', showOsmRoads: true, osmRoadOpacity: 0.35, showLabels: true, customRoadStyle: 'map' },

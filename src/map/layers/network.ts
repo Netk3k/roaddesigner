@@ -92,6 +92,11 @@ export const JUNCTION_MEDIAN_GAP = 'rd-junction-median-gap';
 export const JUNCTION_ISLAND_KERB = 'rd-junction-island-kerb';
 export const JUNCTION_MARKINGS = 'rd-junction-giveway';
 export const JUNCTION_STOP_LINES = 'rd-junction-stop';
+/** Overhead roundabouts: the same parts drawn at bridge level. */
+export const JUNCTION_RING_BRIDGE = 'rd-junction-ring-bridge';
+export const JUNCTION_ISLAND_BRIDGE = 'rd-junction-island-bridge';
+const onGround: ExpressionSpecification = ['!=', ['get', 'level'], 'bridge'];
+const onBridge: ExpressionSpecification = ['==', ['get', 'level'], 'bridge'];
 export const SELECTION_HALO = 'rd-selection';
 
 /** Base filter for each tile road layer; hidden OSM way ids are added on top. */
@@ -164,7 +169,7 @@ export function roadStackLayers(latitude: number): LayerSpecification[] {
           paint: { 'line-color': RD_MAP_CASING, 'line-width': casingPx, 'line-gap-width': rdW },
         },
         {
-          id: JUNCTION_KERB, type: 'line', source: JUNCTION_SOURCE, filter: ['all', ['==', ['get', 'part'], 'kerb'], visibleAtZoom],
+          id: JUNCTION_KERB, type: 'line', source: JUNCTION_SOURCE, filter: ['all', ['==', ['get', 'part'], 'kerb'], visibleAtZoom, onGround],
           layout: { 'line-cap': 'round', 'line-join': 'round' },
           paint: { 'line-color': ROAD_CASING_COLOURS, 'line-width': CASING_PX },
         },
@@ -206,20 +211,20 @@ export function roadStackLayers(latitude: number): LayerSpecification[] {
         },
         {
           // Roundabout circulatory carriageway: over the roads that run into it.
-          id: JUNCTION_RING, type: 'fill', source: JUNCTION_SOURCE, filter: ['all', ['==', ['get', 'part'], 'ring'], visibleAtZoom],
+          id: JUNCTION_RING, type: 'fill', source: JUNCTION_SOURCE, filter: ['all', ['==', ['get', 'part'], 'ring'], visibleAtZoom, onGround],
           paint: { 'fill-color': ROAD_FILL_COLOURS, 'fill-antialias': true },
         },
         {
-          id: JUNCTION_ISLAND, type: 'fill', source: JUNCTION_SOURCE, filter: ['all', ['==', ['get', 'part'], 'island'], visibleAtZoom],
+          id: JUNCTION_ISLAND, type: 'fill', source: JUNCTION_SOURCE, filter: ['all', ['==', ['get', 'part'], 'island'], visibleAtZoom, onGround],
           paint: { 'fill-color': ['case', ['get', 'painted'], '#ffffff', '#d8e8c8'] },
         },
         {
-          id: JUNCTION_ISLAND_KERB, type: 'line', source: JUNCTION_SOURCE, filter: ['all', ['==', ['get', 'part'], 'island-kerb'], visibleAtZoom],
+          id: JUNCTION_ISLAND_KERB, type: 'line', source: JUNCTION_SOURCE, filter: ['all', ['==', ['get', 'part'], 'island-kerb'], visibleAtZoom, onGround],
           paint: { 'line-color': '#9aa58c', 'line-width': CASING_PX },
         },
         ...(['giveway', 'stop'] as const).map((kind): LayerSpecification => ({
           id: kind === 'stop' ? JUNCTION_STOP_LINES : JUNCTION_MARKINGS, type: 'line', source: JUNCTION_SOURCE,
-          filter: ['all', ['==', ['get', 'part'], 'marking'], ['==', ['get', 'kind'], kind]], minzoom: 17,
+          filter: ['all', ['==', ['get', 'part'], 'marking'], ['==', ['get', 'kind'], kind], onGround], minzoom: 17,
           layout: { 'line-cap': 'butt' },
           paint: {
             'line-color': '#ffffff',
@@ -227,6 +232,34 @@ export function roadStackLayers(latitude: number): LayerSpecification[] {
             ...(kind === 'giveway' ? { 'line-dasharray': [2, 1.5] } : {}),
           },
         })),
+      );
+    }
+    if (level === 'bridge') {
+      // Overhead roundabouts: a bridge deck over everything at ground level.
+      out.push(
+        {
+          id: 'rd-junction-kerb-bridge', type: 'line', source: JUNCTION_SOURCE, filter: ['all', ['==', ['get', 'part'], 'kerb'], visibleAtZoom, onBridge],
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': BRIDGE_CASING_COLOURS, 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.6, 16, 4, 20, 7] },
+        },
+        {
+          id: JUNCTION_RING_BRIDGE, type: 'fill', source: JUNCTION_SOURCE, filter: ['all', ['==', ['get', 'part'], 'ring'], visibleAtZoom, onBridge],
+          paint: { 'fill-color': ROAD_FILL_COLOURS, 'fill-antialias': true },
+        },
+        {
+          id: JUNCTION_ISLAND_BRIDGE, type: 'fill', source: JUNCTION_SOURCE, filter: ['all', ['==', ['get', 'part'], 'island'], visibleAtZoom, onBridge],
+          paint: { 'fill-color': ['case', ['get', 'painted'], '#ffffff', '#d8e8c8'] },
+        },
+        {
+          id: 'rd-junction-island-kerb-bridge', type: 'line', source: JUNCTION_SOURCE, filter: ['all', ['==', ['get', 'part'], 'island-kerb'], visibleAtZoom, onBridge],
+          paint: { 'line-color': BRIDGE_CASING_COLOURS, 'line-width': BRIDGE_CASING_PX },
+        },
+        {
+          id: 'rd-junction-giveway-bridge', type: 'line', source: JUNCTION_SOURCE,
+          filter: ['all', ['==', ['get', 'part'], 'marking'], ['==', ['get', 'kind'], 'giveway'], onBridge], minzoom: 17,
+          layout: { 'line-cap': 'butt' },
+          paint: { 'line-color': '#ffffff', 'line-width': metricLineWidth(0.2, latitude, 1), 'line-dasharray': [2, 1.5] },
+        },
       );
     }
   }

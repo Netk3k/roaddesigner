@@ -122,6 +122,11 @@ export interface Junction {
   bannedTurns?: string[];
   /** Traffic-light timings (signal junctions). Absent: the defaults (`DEFAULT_SIGNALS`). */
   signals?: SignalTimings;
+  /**
+   * Roundabout carried over the roads beneath at bridge level (a
+   * grade-separated interchange): only roads that end at its ring join it.
+   */
+  overhead?: boolean;
 }
 
 export interface SignalTimings {

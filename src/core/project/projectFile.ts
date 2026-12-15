@@ -160,8 +160,9 @@ function parseJunction(f: unknown, index: number): Junction {
 }
 
 /** Prohibited turns and traffic-light timings (left out when absent, as in a new junction). */
-function parseJunctionRules(p: Record<string, unknown>): Pick<Junction, 'bannedTurns' | 'signals'> {
-  const out: Pick<Junction, 'bannedTurns' | 'signals'> = {};
+function parseJunctionRules(p: Record<string, unknown>): Pick<Junction, 'bannedTurns' | 'signals' | 'overhead'> {
+  const out: Pick<Junction, 'bannedTurns' | 'signals' | 'overhead'> = {};
+  if (p.overhead === true) out.overhead = true;
   if (Array.isArray(p.bannedTurns)) {
     const turns = p.bannedTurns.filter((x: unknown): x is string => typeof x === 'string' && x.includes('>'));
     if (turns.length) out.bannedTurns = turns;

@@ -73,6 +73,9 @@ export const connectTolerance = (halfWidth: number) => Math.max(2, halfWidth * 0
 
 export const isRoundabout = (j: Pick<Junction, 'control'>) => j.control === 'roundabout' || j.control === 'mini-roundabout';
 
+/** A roundabout carried over the roads beneath (bridge level): only roads that end at it join it. */
+export const isOverhead = (j: Pick<Junction, 'control' | 'overhead'>) => j.control === 'roundabout' && !!j.overhead;
+
 /**
  * How close (m) a road must pass to a junction's centre to join it: near the
  * point for a priority or signal junction, anywhere across a roundabout (every
@@ -138,6 +141,7 @@ export function roadsInBox(box: [number, number, number, number], roads: Road[],
 
 export function junctionArms(j: Junction, roads: Road[], proj = createLocalProjection(j.position)): JunctionArm[] {
   const arms: JunctionArm[] = [];
+  const overhead = isOverhead(j);
   for (const road of roadsNear(j.position, roads)) {
     const g = roadGeometry(road, proj);
     if (g.length < 1) continue;
@@ -145,6 +149,8 @@ export function junctionArms(j: Junction, roads: Road[], proj = createLocalProje
     const near = nearestOnLine(g.xy, [0, 0], g.cum);
     const reach = joinReach(j, half);
     if (near.offset > reach) continue;
+    // An overhead roundabout joins only the roads that end at it: the road beneath passes under.
+    if (overhead && Math.min(near.along, g.length - near.along) > reach) continue;
     const base = {
       halfWidth: half, roadClass: road.properties.roadClass, colour: road.properties.colour,
       label: road.properties.name || road.properties.ref || 'Unnamed road', roadId: road.id, osm: false,
@@ -168,7 +174,7 @@ export function junctionArms(j: Junction, roads: Road[], proj = createLocalProje
       arms.push({ ...base, id: `${road.id}:b`, dir, length: backLen, inbound: true, outbound: !oneway });
     }
   }
-  for (const a of j.osmArms) {
+  for (const a of overhead ? [] : j.osmArms) {
     arms.push({
       id: a.id, dir: bearingToDir(a.bearing), halfWidth: a.width / 2, length: a.length, roadClass: a.roadClass,
       colour: '#ffffff', label: a.name || `Existing ${a.roadClass} road`, osm: true, medianWidth: 0, inbound: true, outbound: true,
