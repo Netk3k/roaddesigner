@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { MapController } from '../map/MapController';
 import { setMapController } from '../map/mapRegistry';
+import { useAppStore } from '../state/store';
+import { TrafficPanel } from './TrafficPanel';
 
 export function MapView() {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -17,7 +19,7 @@ export function MapView() {
         setMapController(ctl);
         setReady(true);
         // Exposed for end-to-end tests and debugging from the console.
-        (window as unknown as { __roadDesigner?: unknown }).__roadDesigner = { controller: ctl };
+        (window as unknown as { __roadDesigner?: unknown }).__roadDesigner = { controller: ctl, store: useAppStore };
       })
       .catch((e: Error) => alive && setError(e.message));
     return () => {
@@ -30,6 +32,7 @@ export function MapView() {
   return (
     <div className="map-wrap">
       <div ref={containerRef} className="map" data-testid="map" data-ready={ready ? 'true' : 'false'} />
+      {ready && <TrafficPanel />}
       {!ready && !error && <div className="map-overlay">Loading map data…</div>}
       {error && (
         <div className="map-overlay error" role="alert">

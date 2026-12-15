@@ -9,18 +9,21 @@ import type { LngLat } from '../src/core/types';
 describe('road presets', () => {
   it('provides all seven required road types', () => {
     expect(ROAD_TYPE_ORDER.sort()).toEqual(
-      ['dual-carriageway', 'motorway', 'rural', 'service', 'single-carriageway', 'slip', 'urban'].sort(),
+      ['a-primary', 'a-road', 'b-road', 'country', 'motorway', 'service', 'slip'].sort(),
     );
   });
 
   it('derives width from lanes, shoulders and central reserve', () => {
     const m = createRoadProperties('motorway');
     expect(m.width).toBeCloseTo(6 * 3.65 + 6.6 + 3.0, 6); // ≈ 31.5 m, both carriageways
-    expect(deriveWidth({ lanes: 2, laneWidth: 3.5, shoulderWidth: 1, medianWidth: 0 })).toBe(8);
+    expect(deriveWidth({ lanes: 2, laneWidth: 3.5, shoulderWidth: 1, medianWidth: 0, dual: false })).toBe(8);
+    // The reserve only counts on a dual carriageway.
+    expect(deriveWidth({ lanes: 2, laneWidth: 3.5, shoulderWidth: 1, medianWidth: 3, dual: false })).toBe(8);
+    expect(deriveWidth({ lanes: 2, laneWidth: 3.5, shoulderWidth: 1, medianWidth: 3, dual: true })).toBe(11);
   });
 
   it('recomputes width when lanes change, unless width is manual', () => {
-    const p = createRoadProperties('single-carriageway');
+    const p = createRoadProperties('a-road');
     const wider = updateRoadProperties(p, { lanes: 3 });
     expect(wider.width).toBeCloseTo(p.width + p.laneWidth, 6);
     const manual = updateRoadProperties(p, { width: 12 });
@@ -30,7 +33,7 @@ describe('road presets', () => {
   });
 
   it('applies the new preset when the road type changes but keeps the name', () => {
-    const p = { ...createRoadProperties('urban'), name: 'High Street' };
+    const p = { ...createRoadProperties('country'), name: 'High Street' };
     const m = updateRoadProperties(p, { roadType: 'motorway' });
     expect(m.name).toBe('High Street');
     expect(m.lanes).toBe(6);

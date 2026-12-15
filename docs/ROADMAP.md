@@ -1,6 +1,7 @@
 # RoadDesigner – Development Roadmap
 
-Each phase is tested (unit + end-to-end) before the next begins.
+Each phase is tested (unit + end-to-end) before the next begins. For the
+state of every system after Phase 4, see [SYSTEMS_OVERVIEW.md](SYSTEMS_OVERVIEW.md).
 
 ## Phase 1 – Foundation ✅ complete
 - [x] Project scaffold (Vite, React, TypeScript, MapLibre)
@@ -16,28 +17,89 @@ Each phase is tested (unit + end-to-end) before the next begins.
 - [x] Undo / redo
 - [x] Save / load projects (browser storage + project file), GeoJSON export
 
-## Phase 2 – Editing (next)
-- Edit tool: drag control points, insert points on a segment, remove points
-- Move a whole road; duplicate; reverse direction
-- Snapping to own road endpoints/vertices; angle and length readouts while drawing
+## Phase 2 – Editing, junctions, removal, bridges, names ✅ complete
+- [x] Two drawing modes: dot-to-dot (corners smoothed into curves) and free draw
+      (drag; simplified and smoothed)
+- [x] Snapping road ends to junctions, road ends, designed roads and real roads;
+      a junction is created where a road is snapped on
+- [x] Edit tool: drag / insert / delete control points, move a whole road, move a
+      junction (connected road ends follow)
+- [x] Junctions with designed and real-world arms: priority, signals, roundabout,
+      mini-roundabout; kerb radius for the whole junction and per corner; ring and
+      island radius; give-way / stop markings; include or exclude arms; true
+      fillet kerb returns; central reserves open across side roads
+- [x] Crossings: a new road can bridge over, tunnel under, or join the roads it
+      crosses (or ignore them); Bridge tool; "make bridge" from a junction;
+      editable bridge and tunnel spans; bridges drawn like real map bridges
+- [x] Remove roads, designed or real: whole road, section between two clicks
+      (following a real road across the OSM ways it is split into) and an
+      adjustable brush; real-road removals are stored as edits, can be restored,
+      and their labels follow
+- [x] Road names and numbers drawn with the real map's own label and shield
+      styles; numbers suggested from the local scheme (e.g. A5xxx around Sutton
+      Coldfield), inherited from roads that are snapped onto
+- [x] Project format v2 (junctions, structures, real-road edits); v1 files migrate
 
-## Phase 3 – Lane-level rendering
+## Phase 3 – UK road types, carriageways, number plates ✅ complete
+- [x] Road types named as placed: Motorway, A road – primary route, A road –
+      non-primary, B road, Country road, Slip road, Service road; every main
+      type can be drawn as a single or a dual carriageway
+- [x] Dual carriageways drawn as two parallel one-way carriageways (keep-left),
+      like real map data; single and dual roads of a class share the real map
+      colour (a dual B road stays B-road coloured)
+- [x] UK road-number plates on the map and in the UI: motorway white on blue,
+      primary route yellow on green, non-primary A and B roads black on white
+      (BS 381C colours); plate picker per road, limited to what the number
+      allows
+- [x] Slip roads take the class of the road they serve, get no number of their
+      own and merge into the carriageway without a junction
+- [x] Where a road runs on into a different class or cross-section, the bigger
+      road tapers into the smaller: width narrows, a dual's carriageways
+      converge, colours fade
+- [x] Shallow-angle connections no longer produce spiky kerb fillets
+- [x] Designed roads appear and disappear at the same zoom as real roads of
+      their class; removed real roads and their plates stay hidden at every zoom
+- [x] Edits apply when a handle is released (live preview while dragging);
+      right-click removes the last placed point while drawing
+- [x] Project format v3 (carriageways, plates, new road types); v1/v2 migrate
+
+## Phase 4 – Live traffic simulation and events ✅ complete
+- [x] Road graph from the real map tiles plus the design (one link per
+      carriageway, lane-to-lane movements, conflicts, priorities, signal
+      phases, roundabouts, bridge and tunnel levels)
+- [x] Engine in a worker: car-following (IDM), gap acceptance, zip merging,
+      signals, roundabouts, lane changes, overtaking, shortest-time routing
+- [x] All vehicles drawn in one WebGL layer; congestion overlay; vehicles /
+      density lines by zoom; play, pause, speed and density controls
+- [x] Events: breakdowns, collisions with emergency crews from real stations,
+      roadworks, closures, 999 calls, police pursuits with a helicopter,
+      A → B scenarios with journey times, random incidents
+- [x] Junction controls: prohibited turns, visible traffic lights, editable
+      signal timings
+- [x] Performance pass (design editing and simulation), behaviour unchanged
+- [ ] Traffic settles to a steady state on long runs over large areas (see
+      SYSTEMS_OVERVIEW.md, "Traffic health")
+- [ ] Demand from the map itself (buildings, land use) with peak / off-peak
+      profiles; optionally calibrated with DfT counts and ONS population
+
+## Phase 5 – Lane-level rendering
 - Lane markings (edge lines, lane dividers, centre lines) via metric line offsets
-- Per-carriageway lane configuration for dual carriageways and motorways
+- Per-carriageway lane configuration (e.g. lane drops, climbing lanes)
 - Hard shoulders, central reserve, verges as separate bands
 - Polygon (footprint) generation for each road for accurate GIS export
 
-## Phase 4 – Junctions
-- Create-junction tool: connect road ends/intersections, T, cross, roundabout
-- Slip-road generation (diverge/merge tapers) from motorway preset
+## Phase 6 – Interchanges & network
+- Automatic slip-road generation (diverge/merge tapers) from the motorway preset
+- Grade-separated interchange templates (diamond, roundabout interchange)
 - Network topology (nodes/edges) stored alongside geometry
+- Duplicate / reverse roads; angle and length readouts while drawing
 
-## Phase 5 – OSM enrichment & analysis
+## Phase 7 – OSM enrichment & analysis
 - Query Overpass for the visible area to read real `lanes`, `width`, `maxspeed`
   tags and render existing roads at their tagged width
 - Import an existing OSM road as an editable custom road
 - Measurements: lengths, areas, curve radii vs. design speed checks
 
-## Phase 6 – 3D
+## Phase 8 – 3D
 - Three.js view (MapLibre custom layer) using the same road model
 - Terrain (DEM) and vertical alignment (gradients, bridges, tunnels)

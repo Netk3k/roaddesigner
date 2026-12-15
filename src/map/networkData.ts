@@ -1,0 +1,299 @@
+import { carriagewayWidth } from '../core/roadPresets';
+import { cumulative, densify, offsetLineIdx, pointAt, slice, type Interval, type XY } from '../core/geometry/polyline';
+import { mixColour, profileAt, roadTapers, type Profile, type RoadTapers } from '../core/network/roadBlend';
+import { casingColour, mapColour } from '../core/osmRoadClasses';
+import { plateFor } from '../core/network/plates';
+import { classRank, junctionShapesLngLat } from '../core/network/junctionGeometry';
+import { roadGeometry } from '../core/network/roadGeometry';
+import { osmRoadWidth } from '../core/osmRoadClasses';
+import type { DesignDocument, Road, RoadProperties, StructureSpan } from '../core/types';
+
+type FC = GeoJSON.FeatureCollection;
+const fc = (features: GeoJSON.Feature[]): FC => ({ type: 'FeatureCollection', features });
+
+type Piece = { xy: XY[]; structure: StructureSpan['kind'] | null; from: number };
+
+/** Split a road's centreline (local metres) into ground / bridge / tunnel pieces. */
+function roadPiecesXY(road: Road): { pieces: Piece[]; g: ReturnType<typeof roadGeometry> } {
+  const g = roadGeometry(road);
+  if (g.length === 0) return { pieces: [], g };
+  const spans = road.structures
+    .map((s) => ({ ...s, from: Math.max(0, s.from), to: Math.min(g.length, s.to) }))
+    .filter((s) => s.to - s.from > 0.2)
+    .sort((a, b) => a.from - b.from);
+  const pieces: Piece[] = [];
+  let cursor = 0;
+  const push = ([a, b]: Interval, structure: StructureSpan['kind'] | null) => {
+    if (b - a < 0.05) return;
+    pieces.push({ xy: slice(g.xy, a, b, g.cum), structure, from: a });
+  };
+  for (const s of spans) {
+    if (s.from < cursor) continue;
+    push([cursor, s.from], null);
+    push([s.from, s.to], s.kind);
+    cursor = s.to;
+  }
+  push([cursor, g.length], null);
+  return { pieces, g };
+}
+
+/** Split a road's centreline into ground / bridge / tunnel pieces (lon/lat). */
+export function roadPieces(road: Road): { line: [number, number][]; structure: StructureSpan['kind'] | null }[] {
+  const { pieces, g } = roadPiecesXY(road);
+  return pieces.map((p) => ({ line: p.xy.map(g.proj.toLngLat), structure: p.structure }));
+}
+
+export interface DrawnLine {
+  line: [number, number][];
+  structure: StructureSpan['kind'] | null;
+  width: number;
+  oneway: boolean;
+  /** Blended map / design colours where the road tapers into another one. */
+  fill?: string;
+  designFill?: string;
+  casing?: string;
+}
+
+/**
+ * The lines actually drawn for a road. A dual carriageway is two parallel
+ * one-way carriageways either side of the centreline, the way real maps draw
+ * them: traffic keeps left, so the left one runs with the drawing direction
+ * and the right one against it. Where the road tapers into another road at an
+ * end, the lines are cut into short steps of narrowing width, converging
+ * offset and blending colour.
+ */
+export function carriageways(road: Road, tapers?: RoadTapers): DrawnLine[] {
+  const p = road.properties;
+  const { pieces, g } = roadPiecesXY(road);
+  const out: DrawnLine[] = [];
+  const zones: [number, number][] = [];
+  const lead = (p.dual ? carriagewayWidth(p) : p.width) + 4;
+  if (tapers?.start) zones.push([0, tapers.start.length + lead]);
+  if (tapers?.end) zones.push([g.length - tapers.end.length - lead, g.length]);
+  for (const pc of pieces) {
+    let points = pc.xy;
+    let along = cumulative(pc.xy).map((d) => d + pc.from);
+    for (const [z0, z1] of zones) {
+      const d = densify(points, 2, z0 - pc.from, z1 - pc.from, along.map((x) => x - pc.from));
+      points = d.points;
+      along = d.along.map((x) => x + pc.from);
+    }
+    const prof = along.map((a) => profileAt(road, a, g.length, tapers));
+    const sides: { pts: XY[]; kept: number[]; reverse: boolean }[] = p.dual
+      ? [
+          { ...offsetLineIdx(points, prof.map((x) => x.offset)), reverse: false },
+          { ...offsetLineIdx(points, prof.map((x) => -x.offset)), reverse: true },
+        ].map((o) => ({ pts: o.points, kept: o.kept, reverse: o.reverse }))
+      : [{ pts: points, kept: points.map((_, i) => i), reverse: false }];
+    for (const side of sides) {
+      for (const chunk of chunkByProfile(side.pts, side.kept.map((i) => prof[i]))) {
+        const line = chunk.pts.map(g.proj.toLngLat);
+        const pr = chunk.profile;
+        const blend = pr.taper && pr.link
+          ? {
+              fill: mixColour(mapColour(p.roadClass), mapColour(pr.link.roadClass), pr.mix),
+              designFill: mixColour(p.colour, pr.link.colour, pr.mix),
+              casing: mixColour(casingColour(p.roadClass), casingColour(pr.link.roadClass), pr.mix),
+            }
+          : {};
+        out.push({ line: side.reverse ? line.reverse() : line, structure: pc.structure, width: pr.width, oneway: p.dual || p.oneway, ...blend });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Split a line into the plain part (one run) and the taper, drawn as one
+ * short overlapping step per densified segment so it narrows and fades
+ * smoothly, with no seams between steps.
+ */
+function chunkByProfile(pts: XY[], prof: Profile[]): { pts: XY[]; profile: Profile }[] {
+  const out: { pts: XY[]; profile: Profile }[] = [];
+  const tapered = (i: number) => !!prof[i].taper;
+  let i = 0;
+  while (i < pts.length - 1) {
+    if (!tapered(i) && !tapered(i + 1)) {
+      let j = i + 1;
+      while (j < pts.length - 1 && !tapered(j + 1)) j++;
+      out.push({ pts: pts.slice(i, j + 1), profile: prof[i] });
+      i = j;
+      continue;
+    }
+    const a = prof[i], b = prof[i + 1];
+    const end = Math.min(i + 2, pts.length - 1); // overlap the next step slightly
+    out.push({
+      pts: pts.slice(i, end + 1),
+      profile: { offset: (a.offset + b.offset) / 2, width: (a.width + b.width) / 2, mix: (a.mix + b.mix) / 2, link: a.link ?? b.link, taper: true },
+    });
+    i++;
+  }
+  return out;
+}
+
+/**
+ * Drawn lines of each road, kept while the road (an immutable object) and its
+ * tapers stay the same: redrawing after one edit only recomputes the roads
+ * that changed.
+ */
+const drawnCache = new WeakMap<Road, { key: string; features: GeoJSON.Feature[] }>();
+
+function roadFeatures(road: Road, tapers: RoadTapers | undefined): GeoJSON.Feature[] {
+  const key = tapers ? JSON.stringify(tapers) : '';
+  const hit = drawnCache.get(road);
+  if (hit && hit.key === key) return hit.features;
+  const p = road.properties;
+  const features: GeoJSON.Feature[] = carriageways(road, tapers).map((piece) => ({
+    type: 'Feature',
+    geometry: { type: 'LineString', coordinates: piece.line },
+    properties: {
+      kind: 'custom', id: road.id, class: p.roadClass, ramp: p.ramp ? 1 : 0, oneway: piece.oneway ? 1 : 0,
+      brunnel: piece.structure ?? '', layer: piece.structure === 'bridge' ? 1 : piece.structure === 'tunnel' ? -1 : 0,
+      width: piece.width, dual: p.dual, lanes: p.dual ? p.lanes / 2 : p.lanes, colour: p.colour,
+      ...(piece.fill ? { taper: true, fill: piece.fill, designFill: piece.designFill, casing: piece.casing } : {}),
+      name: p.name,
+    },
+  }));
+  drawnCache.set(road, { key, features });
+  return features;
+}
+
+/** Drawn remainders of each edited real road. */
+const editCache = new WeakMap<object, GeoJSON.Feature[]>();
+
+/** Tapers of every road, recomputed only when the roads or junctions change. */
+let tapersMemo: { roads: Road[]; junctions: DesignDocument['junctions']; tapers: Map<string, RoadTapers> } | null = null;
+
+export function designTapers(doc: DesignDocument): Map<string, RoadTapers> {
+  if (tapersMemo && tapersMemo.roads === doc.roads && tapersMemo.junctions === doc.junctions) return tapersMemo.tapers;
+  const geoms = new Map(doc.roads.map((r) => {
+    const g = roadGeometry(r);
+    return [r.id, { line: g.line, length: g.length }] as const;
+  }));
+  const tapers = roadTapers(doc, geoms);
+  tapersMemo = { roads: doc.roads, junctions: doc.junctions, tapers };
+  return tapers;
+}
+
+/** The selected road's drawn lines (for its highlight). */
+export function selectionFeatures(doc: DesignDocument, selectedRoadId: string | null): FC {
+  const road = selectedRoadId ? doc.roads.find((r) => r.id === selectedRoadId) : undefined;
+  return fc(road ? roadFeatures(road, designTapers(doc).get(road.id)) : []);
+}
+
+export function networkFeatures(doc: DesignDocument): FC {
+  const features: GeoJSON.Feature[] = [];
+  const tapers = designTapers(doc);
+  for (const road of doc.roads) {
+    for (const f of roadFeatures(road, tapers.get(road.id))) features.push(f);
+  }
+  for (const e of doc.osmEdits) {
+    const hit = editCache.get(e);
+    if (hit) { for (const f of hit) features.push(f); continue; }
+    const own: GeoJSON.Feature[] = [];
+    editCache.set(e, own);
+    const a = e.attributes;
+    for (const line of e.remaining) {
+      own.push({
+        type: 'Feature',
+        geometry: { type: 'LineString', coordinates: line },
+        properties: {
+          kind: 'osm', id: `osm:${e.osmId}`, osmId: e.osmId, class: a.class, ramp: a.ramp ?? 0, oneway: a.oneway ?? 0,
+          brunnel: a.brunnel ?? '', layer: a.layer ?? 0, width: osmRoadWidth(a.class, { oneway: !!a.oneway, ramp: a.ramp === 1 }),
+          dual: false, lanes: 0, colour: '#ffffff', name: a.name ?? '', selected: false, dz: 14,
+        },
+      });
+    }
+    for (const f of own) features.push(f);
+  }
+  return fc(features);
+}
+
+const labelCache = new WeakMap<Road, GeoJSON.Feature>();
+
+/**
+ * Label lines for designed roads in the OpenMapTiles `transportation_name`
+ * schema (labels of edited real roads come from the map data: see osm.ts).
+ */
+export function labelFeatures(doc: DesignDocument): FC {
+  const features: GeoJSON.Feature[] = [];
+  const props = (p: RoadProperties) => {
+    const r = p.ref.trim();
+    return {
+      class: p.roadClass, name: p.name.trim() || undefined, ref: r || undefined,
+      ref_length: r ? Math.min(6, r.length) : undefined, oneway: p.oneway ? 1 : 0,
+      plate: r ? plateFor(p) : undefined, designed: true,
+    };
+  };
+  for (const road of doc.roads) {
+    const p = road.properties;
+    if (!p.name.trim() && !p.ref.trim()) continue;
+    let f = labelCache.get(road);
+    if (!f) {
+      f = {
+        type: 'Feature',
+        // One label line along the centreline: on a dual carriageway it sits on
+        // the central reserve, between the two carriageways.
+        geometry: { type: 'LineString', coordinates: roadGeometry(road).line },
+        properties: props(p),
+      };
+      labelCache.set(road, f);
+    }
+    features.push(f);
+  }
+  return fc(features);
+}
+
+/** Map features of each junction's shapes (the shapes are cached while nothing near the junction changes). */
+const junctionCache = new WeakMap<object, GeoJSON.Feature[]>();
+
+export function junctionFeatures(doc: DesignDocument): FC {
+  const features: GeoJSON.Feature[] = [];
+  for (const j of doc.junctions) {
+    const result = junctionShapesLngLat(j, doc.roads);
+    let own = junctionCache.get(result);
+    if (!own) {
+      own = oneJunction(j.id, result.shapes, result.toLL);
+      junctionCache.set(result, own);
+    }
+    for (const f of own) features.push(f);
+  }
+  return fc(features);
+}
+
+function oneJunction(id: string, shapes: ReturnType<typeof junctionShapesLngLat>['shapes'], toLL: (xy: XY) => [number, number]): GeoJSON.Feature[] {
+  const features: GeoJSON.Feature[] = [];
+  const majorClass = shapes.arms.reduce((m, a) => (classRank(a.roadClass) > classRank(m) ? a.roadClass : m), 'minor');
+  for (const f of shapes.fills) {
+    features.push({
+      type: 'Feature',
+      geometry: { type: 'Polygon', coordinates: [f.ring.map(toLL)] },
+      properties: { part: f.onTop ? 'ring' : 'area', class: f.roadClass, colour: f.colour, junctionId: id },
+    });
+  }
+  for (const k of shapes.kerbs) {
+    features.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: k.map(toLL) }, properties: { part: 'kerb', class: majorClass } });
+  }
+  for (const g of shapes.medianGaps) {
+    features.push({
+      type: 'Feature', geometry: { type: 'LineString', coordinates: g.line.map(toLL) },
+      properties: { part: 'median-gap', class: g.roadClass, colour: g.colour, medianWidth: g.medianWidth },
+    });
+  }
+  for (const i of shapes.islands) {
+    features.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [i.ring.map(toLL)] }, properties: { part: 'island', painted: i.painted, junctionId: id, class: majorClass } });
+  }
+  for (const k of shapes.islandKerbs) {
+    features.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: k.map(toLL) }, properties: { part: 'island-kerb', class: majorClass } });
+  }
+  for (const m of shapes.markings) {
+    features.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: m.line.map(toLL) }, properties: { part: 'marking', kind: m.kind } });
+  }
+  return features;
+}
+
+/** Point on a road at a distance, as lon/lat (used by tools). */
+export function roadPointAt(road: Road, along: number): [number, number] {
+  const g = roadGeometry(road);
+  return g.proj.toLngLat(pointAt(g.xy, along, g.cum).point);
+}

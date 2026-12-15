@@ -1,38 +1,66 @@
 import { roadCentreline } from '../geometry/curve';
 import { lineLength } from '../geometry/measure';
-import type { DesignDocument, RoadProperties } from '../types';
+import { junctionShapesLngLat } from '../network/junctionGeometry';
+import type { DesignDocument } from '../types';
 
-export type ExportedRoadProperties = Omit<RoadProperties, 'curved' | 'widthMode'> & {
-  id: string;
-  lengthMetres: number;
-  curved: boolean;
-  source: 'roaddesigner';
-};
-
-/** Round to 7 decimal places (~1 cm) to keep exports compact without losing accuracy. */
 const r7 = (v: number) => Math.round(v * 1e7) / 1e7;
+const pos = (p: number[]) => [r7(p[0]), r7(p[1])];
 
 /**
- * Export custom roads as an RFC 7946 FeatureCollection of rendered centrelines
- * (curves expanded). Only custom roads are included – never OSM data.
+ * Export the design as an RFC 7946 FeatureCollection. Every feature carries a
+ * `featureType`:
+ *   road           – rendered centreline of a designed road (curves expanded)
+ *   junction       – junction point with its control type and geometry settings
+ *   junction-area  – paved area of a junction (kerb returns, roundabout)
+ *   removed-osm    – the part of a real-world OSM road the design removes
+ * OSM data itself is never exported, only the design's changes to it.
  */
-export function exportRoadsGeoJSON(doc: DesignDocument): GeoJSON.FeatureCollection<GeoJSON.LineString, ExportedRoadProperties> {
-  return {
-    type: 'FeatureCollection',
-    features: doc.roads.map((road) => {
-      const line = roadCentreline(road.controlPoints, road.properties.curved);
-      const { widthMode: _widthMode, ...props } = road.properties;
-      return {
-        type: 'Feature',
+export function exportRoadsGeoJSON(doc: DesignDocument): GeoJSON.FeatureCollection {
+  const features: GeoJSON.Feature[] = [];
+  for (const road of doc.roads) {
+    const line = roadCentreline(road.controlPoints, road.properties.curved);
+    const { widthMode: _w, colour: _c, ...props } = road.properties;
+    features.push({
+      type: 'Feature',
+      id: road.id,
+      geometry: { type: 'LineString', coordinates: line.map(pos) },
+      properties: {
+        featureType: 'road',
         id: road.id,
-        geometry: { type: 'LineString', coordinates: line.map(([x, y]) => [r7(x), r7(y)]) },
-        properties: {
-          ...props,
-          id: road.id,
-          lengthMetres: Math.round(lineLength(line) * 100) / 100,
-          source: 'roaddesigner',
-        },
-      };
-    }),
-  };
+        ...props,
+        structures: road.structures.map(({ kind, from, to }) => ({ kind, from, to })),
+        lengthMetres: Math.round(lineLength(line) * 100) / 100,
+        source: 'roaddesigner',
+      },
+    });
+  }
+  for (const j of doc.junctions) {
+    const { shapes, toLL } = junctionShapesLngLat(j, doc.roads);
+    features.push({
+      type: 'Feature',
+      id: j.id,
+      geometry: { type: 'Point', coordinates: pos(j.position) },
+      properties: {
+        featureType: 'junction', id: j.id, name: j.name, control: j.control, cornerRadius: j.cornerRadius,
+        roundaboutRadius: j.roundaboutRadius, islandRadius: j.islandRadius, arms: shapes.arms.length, source: 'roaddesigner',
+      },
+    });
+    shapes.fills.forEach((f, i) =>
+      features.push({
+        type: 'Feature',
+        geometry: { type: 'Polygon', coordinates: [f.ring.map((p) => pos(toLL(p)))] },
+        properties: { featureType: 'junction-area', junctionId: j.id, part: i, roadClass: f.roadClass, source: 'roaddesigner' },
+      }));
+  }
+  for (const e of doc.osmEdits) {
+    features.push({
+      type: 'Feature',
+      geometry: { type: 'MultiLineString', coordinates: e.original.map((l) => l.map(pos)) },
+      properties: {
+        featureType: 'removed-osm', osmWayId: e.osmId, ...e.attributes,
+        fullyRemoved: e.remaining.length === 0, source: 'openstreetmap',
+      },
+    });
+  }
+  return { type: 'FeatureCollection', features };
 }

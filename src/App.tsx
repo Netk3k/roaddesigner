@@ -1,13 +1,12 @@
 import { useEffect } from 'react';
-import { selectIsDirty, useAppStore, type ToolId } from './state/store';
-import { LeftToolbar } from './ui/LeftToolbar';
+import { selectIsDirty, useAppStore } from './state/store';
+import { LeftToolbar, TOOL_KEYS } from './ui/LeftToolbar';
 import { MapView } from './ui/MapView';
 import { PropertiesPanel } from './ui/PropertiesPanel';
+import { isTextEntry } from './ui/keyboard';
 import { saveToBrowser } from './ui/projectActions';
 import { StatusBar } from './ui/StatusBar';
 import { TopToolbar } from './ui/TopToolbar';
-
-const TOOL_KEYS: Record<string, ToolId> = { v: 'select', d: 'draw', x: 'delete' };
 
 export function App() {
   useGlobalShortcuts();
@@ -26,8 +25,7 @@ export function App() {
 function useGlobalShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      const typing = !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+      const typing = isTextEntry(e.target);
       const s = useAppStore.getState();
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
@@ -44,6 +42,10 @@ function useGlobalShortcuts() {
       } else if (mod && k === 'y') {
         e.preventDefault();
         s.redo();
+      } else if (!mod && !e.altKey && k === 't') {
+        s.setTraffic({ enabled: !s.traffic.enabled });
+      } else if (!mod && !e.altKey && k === 'p' && s.traffic.enabled) {
+        s.setTraffic({ paused: !s.traffic.paused });
       } else if (!mod && !e.altKey && TOOL_KEYS[k]) {
         s.setTool(TOOL_KEYS[k]);
       }

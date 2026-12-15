@@ -2,7 +2,7 @@ import { createPropertyExpression, v8 } from '@maplibre/maplibre-gl-style-spec';
 import { describe, expect, it } from 'vitest';
 import { pixelsPerMetre } from '../src/core/geometry/projection';
 import { osmRoadWidth } from '../src/core/osmRoadClasses';
-import { osmWidthMetres } from '../src/map/layers/osmRoads';
+import { osmWidthMetres } from '../src/map/layers/network';
 import { metricLineWidth } from '../src/map/scale';
 
 /** Evaluate a line-width expression with MapLibre's own expression engine. */

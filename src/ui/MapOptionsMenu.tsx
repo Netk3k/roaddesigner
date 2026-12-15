@@ -46,6 +46,13 @@ export function MapOptionsMenu() {
             <input type="checkbox" checked={opts.showLabels} onChange={(e) => set({ showLabels: e.target.checked })} />
             Labels &amp; place names
           </label>
+          <div className="menu-sub">Designed roads</div>
+          <div className="segmented wide" role="radiogroup">
+            {([['map', 'Like real roads'], ['design', 'Design colours']] as const).map(([v, label]) => (
+              <button key={v} role="radio" aria-checked={opts.customRoadStyle === v} className={opts.customRoadStyle === v ? 'active' : ''}
+                data-testid={`road-style-${v}`} onClick={() => set({ customRoadStyle: v })}>{label}</button>
+            ))}
+          </div>
           <label className="slider" aria-disabled={opts.basemap !== 'satellite'}>
             <span>OSM road overlay on satellite</span>
             <input

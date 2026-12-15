@@ -1,7 +1,7 @@
 import { exportRoadsGeoJSON } from '../core/project/geojsonExport';
 import { parseProject, serializeProject } from '../core/project/projectFile';
 import { ProjectStorage } from '../core/project/storage';
-import type { Project } from '../core/types';
+import type { DesignDocument, Project } from '../core/types';
 import { getMapController } from '../map/mapRegistry';
 import { selectIsDirty, useAppStore } from '../state/store';
 
@@ -27,7 +27,7 @@ export function saveToBrowser(): void {
     const p = currentProject();
     projectStorage.save(p);
     s.markSaved(p.updatedAt);
-    s.notify(`Saved “${p.name}” – ${p.document.roads.length} road(s)`);
+    s.notify(`Saved “${p.name}” – ${summary(p.document)}`);
   } catch (e) {
     s.notify((e as Error).message, 'error');
   }
@@ -44,9 +44,9 @@ export function openProject(p: Project): void {
   const ctl = getMapController();
   if (ctl) {
     if (p.view) ctl.jumpTo(p.view);
-    else ctl.fitRoads(p.document.roads);
+    else ctl.fitRoads(p.document.roads, p.document);
   }
-  s.notify(`Opened “${p.name}” – ${p.document.roads.length} road(s)`);
+  s.notify(`Opened “${p.name}” – ${summary(p.document)}`);
 }
 
 export function openFromBrowser(id: string): void {
@@ -74,7 +74,7 @@ export function exportGeoJSONFile(): void {
   const s = useAppStore.getState();
   const fc = exportRoadsGeoJSON(s.history.present);
   download(`${slug(s.project.name)}-roads.geojson`, JSON.stringify(fc, null, 2), 'application/geo+json');
-  s.notify(`Exported ${fc.features.length} road(s) as GeoJSON`);
+  s.notify(`Exported ${fc.features.length} feature(s) as GeoJSON`);
 }
 
 function download(filename: string, text: string, type: string): void {
@@ -90,4 +90,10 @@ function download(filename: string, text: string, type: string): void {
 
 function slug(name: string): string {
   return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project';
+}
+
+function summary(d: DesignDocument): string {
+  const parts = [`${d.roads.length} road(s)`, `${d.junctions.length} junction(s)`];
+  if (d.osmEdits.length) parts.push(`${d.osmEdits.length} real-road edit(s)`);
+  return parts.join(', ');
 }

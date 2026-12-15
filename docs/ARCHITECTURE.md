@@ -30,7 +30,11 @@ Google imagery is **not** used. Providers are configured in one place:
 ```
 src/
   core/                 Framework-free domain logic (no React, no MapLibre)
-    types.ts            Road, RoadProperties, Project, LngLat
+    types.ts            Road, Junction, OsmRoadEdit, DesignDocument, Project
+    network/            Road operations (split, move, structures, crossings),
+                        junction geometry (fillets, roundabouts, markings),
+                        real-road edits, routing along roads, road numbering,
+                        UK number plates (plates.ts), class tapers (roadBlend.ts)
     roadPresets.ts      Road-type presets and width derivation
     osmRoadClasses.ts   Real-world metric widths per OSM road class
     history.ts          Undo/redo stack (snapshot based, coalescing)
@@ -41,18 +45,101 @@ src/
     MapController.ts    Owns the map instance; syncs store → map; routes input to tools
     style.ts            Composes the OSM vector style + satellite raster into one style
     scale.ts            Metres→pixels width expressions (true scale at every zoom)
-    layers/             OSM road overlay, custom road layers, drawing-draft layers
-    tools/              Interaction tools (select, draw, delete) behind one interface
+    layers/network.ts   The road stack: real + designed roads, junctions, by level
+    layers/overlay.ts   Editing overlay (handles, drafts, previews, brush)
+    networkData.ts      Document → GeoJSON for roads, labels and junctions
+    osm.ts              Real-road access: hit tests, whole-way fetch from tiles,
+                        label tracking, routing between clicks, local road numbers
+    designOps.ts        Edits that need the live map, each one undo step
+    tools/              Select, Draw, Edit, Remove, Junction, Bridge
   services/geocoding.ts Nominatim search + coordinate parsing
   ui/                   React components: toolbars, properties panel, dialogs
 ```
 
 ### Separation of custom and OSM data
 
-OSM roads come only from the vector tile source `openmaptiles`. Custom roads
+OSM roads come only from the vector tile source `openmaptiles`. Designed roads
 live in the application document and are rendered from their own GeoJSON
-sources (`rd-roads`, `rd-draft`, …). They are never merged; saving, loading and
-exporting deal exclusively with custom roads.
+sources (`rd-network`, `rd-junctions`, `rd-labels`). Real roads are never
+changed at source: removing (part of) one stores an `OsmRoadEdit` – the way's
+id, attributes, original geometry and what remains. The tile way is hidden by
+id and the remainder is drawn from the document with identical styling.
+Name/number labels in the tiles are merged across several OSM ways, so the
+label lines touching an edited road are found, hidden and redrawn without the
+removed stretches (`osm.ts → editedLabels`).
+
+### One road stack, by level
+
+Real and designed roads share one set of layers per level – tunnel, ground,
+bridge – each with casing → junction surfaces → fill → central reserve. A
+designed road therefore joins a real road seamlessly, bridges cover everything
+below them, and the higher road class is drawn on top at crossings exactly as
+in the base map. Labels, shields and one-way arrows for designed roads are
+clones of the base map's own layers pointed at the design sources, so they are
+indistinguishable from real ones.
+
+### Carriageways, plates and tapers
+
+A dual carriageway is one road in the document (`dual: true`) and two drawn
+lines: `networkData.carriageways` offsets the centreline by
+`(reserve + carriageway width) / 2` each side; the left line runs with the
+drawing direction and the right one against it (UK traffic keeps left), both
+one-way, so arrows, labels and widths match OSM's own dual carriageways.
+
+Road-number plates follow UK sign rules (`core/network/plates.ts`): M and
+A(M) numbers are motorway plates, A numbers primary or non-primary, B numbers
+non-primary. Plate images are drawn on a canvas at runtime
+(`map/plateImages.ts`) and supplied through MapLibre's missing-image resolver;
+the base map's shield layer and its designed-road clone both use them.
+
+Where a road's end continues into exactly one other road of a different class
+or cross-section, `core/network/roadBlend.ts` gives the larger road a taper:
+along it the carriageway offset, width and colour are interpolated (smoothstep)
+towards the other road. The taper is drawn as short overlapping steps on
+butt-capped layers (`rd-taper-*`) with per-feature blended fill and casing
+colours.
+
+### Zoom levels
+
+Designed roads are filtered by the same minimum zoom per class as the base
+map (`osmRoadClasses.minZoom`). Below zoom 14 the vector tiles carry merged,
+simplified copies of real roads with different ids, so a real-road removal is
+re-applied per tile zoom (`osm.ts → zoomedEdits`): the matching low-zoom
+features are hidden at that data zoom and their remainders redrawn.
+
+### Junctions
+
+A junction is a point plus settings. Its arms are found from the designed
+roads passing within a small tolerance plus real-road arms captured when the
+junction is made. Priority and signal junctions join plainly, like the
+base map: the roads overlap, with every casing drawn beneath every road fill.
+Roundabouts get a circulatory carriageway drawn over the approaching roads and
+an island; the arms run straight into the ring (entry/exit flares were removed
+because their fillets glitched where arms meet at awkward angles). Arms can be
+excluded.
+
+Arms know whether traffic can enter (`inbound`) and leave (`outbound`) by them
+(a one-way road only one of the two). A junction may carry `bannedTurns`
+(`fromArm>toArm` keys) and, for signals, `signals` timings (`phasing`
+'opposite' or 'each', per-arm green seconds, all-red seconds; absent means the
+defaults). The traffic graph builder maps each link into and out of a designed
+junction node to the arm pointing the same way (`armAlong`) and leaves out
+the connector paths of banned movements, so routing goes round them. Signal
+phases group opposite approaches (or one approach per phase); a phase's green
+is the longest set for the arms in it, and the engine runs green, 3 s amber,
+then all-red per phase, with the default (18 s, 2 s) cycle reproduced exactly.
+`map/layers/signalHeads.ts` draws a UK signal head (canvas-made icons) at each
+stop line from `JunctionShapes.signals`; each approach link carries its head's
+key (`signalHead`), the worker posts the lamps when any change and the head
+shows the lit lamp (unlit when traffic is off). `core/network/junctionTurns.ts`
+names turns (traffic keeps left) and the stages the panel shows.
+
+### Bridges and tunnels
+
+`Road.structures` holds bridge/tunnel spans as distances along the centreline.
+Rendering splits the road into ground / bridge / tunnel pieces. Crossing
+detection (`roadOps.findCrossings`) sizes spans from the crossing angle and the
+other road's width.
 
 ### Road geometry model
 
@@ -84,18 +171,38 @@ zoomed out. The latitude factor is refreshed as the map moves.
   preset (overridable). A custom motorway (both carriageways, ≈ 31.5 m)
   therefore lines up with a real motorway's two OSM carriageways.
 
+### Redrawing large designs
+
+Roads, junctions and edits are immutable objects (an edit replaces the road it changes), so the drawing code
+caches by object: a road's centreline by its control points (`roadGeometry`), its drawn lines by the road and
+its tapers (`networkData.ts`), its label by the road, each junction's shapes by the junction and the roads
+within 60 m of it (`junctionShapesLngLat`, with `roadsNear` as a bounding-box filter that `junctionArms` also
+uses), and the tapers of the whole design by the road and junction lists. Taper ends are found through a grid
+of road ends rather than by comparing every pair. The map sources are written by difference (`diffSource.ts`):
+unchanged features are the same objects, so only those added or removed are sent with `updateData`, and MapLibre
+redraws only the tiles they touch. The selected road is highlighted from its own small source, so selecting a road
+doesn't redraw the network. With 120 roads an edit went from about 55 ms of script to about 15 ms, and adding a
+road from 32 ms (growing with every road) to about 1 ms. Searches for crossings (`crossingTargets`) only look at
+designed roads whose bounding box reaches the line in question (`roadsInBox`); the Junction tool, which looks for a
+crossing under the cursor on every mouse move, only considers the roads and map data within 30 px of it — with 120
+roads a mouse move there took about 8.5 s of script before and about 15 ms after. Every tool now spends 15 ms or less
+on a mouse move with 120 roads.
+
 ### Interaction tools
 
 Each tool implements `MapTool` (`activate`, `deactivate`, `onClick`,
-`onMouseMove`, `onDoubleClick`, `onKeyDown`). `MapController` routes map
-events to the active tool, so new tools (edit, junction) plug in without
-touching the others.
+`onMouseDown/Move/Up`, `onDoubleClick`, `onContextMenu`, `onKeyDown`).
+`MapController` routes map events to the active tool and gives it a
+`ToolContext` (hit tests, snapping, overlay, pan lock), so tools never touch
+MapLibre events directly.
 
 ### Undo / redo
 
-Every edit replaces the immutable document (`{ roads }`) and pushes the old one
-onto the history stack. Rapid edits of the same field (e.g. typing a name) are
-coalesced into one undo step.
+Every edit replaces the immutable document (`{ roads, junctions, osmEdits }`)
+and pushes the old one onto the history stack. Rapid edits of the same field
+(typing a name, one drag) are coalesced into one undo step. Operations that need
+data from the map first (e.g. fetching a whole real road) gather it, then
+commit a single change.
 
 ### Path to 3D (Three.js)
 
@@ -104,3 +211,140 @@ view can either run as a MapLibre custom layer (sharing the camera) or as a
 standalone scene using the same local metric projection from
 `core/geometry/projection.ts`. Elevation can be added as an optional third
 coordinate on control points.
+
+### Live traffic (Phase 4)
+
+Traffic is a separate, optional feature that only *reads* the design. See
+[PHASE4_PLAN.md](PHASE4_PLAN.md) for the full plan.
+
+| Part | Where | What it does |
+|---|---|---|
+| Road graph | `sim/network/` | Builds directed links (one per carriageway, with lanes), lane-to-lane connector paths through junctions, conflicts between paths, priority, signal phases and roundabout rings from the z14 vector tiles plus the design document |
+| Engine | `sim/engine/` | Intelligent Driver Model car-following, junction entry (signals, give way, gap acceptance, zip merging), lane changes, flow-based demand and shortest-time routing over destination trees. Deterministic for a seed; 10 steps per simulated second |
+| Worker | `sim/worker.ts` | Runs the engine off the main thread: fetches tiles, rebuilds on design or area changes (carrying vehicles over), streams 20 frames per second as one transferable `Float32Array` (`sim/protocol.ts`) |
+| Renderer | `map/traffic/vehicleLayer.ts` | One MapLibre custom WebGL layer: all vehicles in a single instanced draw call, shaped in the fragment shader, interpolated between frames; no DOM element or map feature per vehicle |
+| Density overlay | `sim/engine/density.ts`, `map/traffic/densityLayer.ts` | Congestion level 0–4 per link (speed ratio, occupancy, queues, smoothed); a MapLibre line layer per direction, coloured by feature state, fading out as the vehicles fade in |
+| Controller | `map/traffic/TrafficController.ts` | Starts / stops the worker, sends settings and design changes, moves the simulated area with the view, publishes status to the store |
+| Controls | `ui/TrafficPanel.tsx`, `traffic` slice of the store | On/off, pause, speed, density. Runtime-only state, never saved with a project |
+
+**Simulation speed.** Every vehicle is decided on every step (10 a second),
+so the per-vehicle path is kept free of allocation and pointer-chasing:
+per-link and per-movement constants the engine reads every step (speed,
+lanes, slip-road flag, path length, how many movements merge) sit in typed
+arrays; the leader, the merge gap and the junction-entry checks return
+through fields instead of new objects and closures; each track keeps a count
+of vehicles wanting to change lanes, so the "let someone in" check only
+searches a neighbouring lane that has one (`checkWanting()` verifies the
+counts in tests); and `poseInto` writes a vehicle's position into a shared
+array, finding the segment by bisection over flat copies of the geometry.
+The worker keeps each drawn vehicle's previous pose in one map updated in
+place. All of it does the same arithmetic in the same order as before: a
+fixed-seed fingerprint of the whole state (every vehicle's position, speed,
+lane and route, every counter, the density levels and the events) on 9 real
+z14 tiles in Birmingham is bit-for-bit unchanged, while 10 simulated minutes
+take 26–34 % less time and building a frame ~40 % less.
+
+**Traffic discipline.** The tiles don't mark roundabouts, so the graph
+builder finds real ones by shape (a short clockwise loop of one-way links that
+bends gently at every node and encloses a roundish island): traffic on the
+circle has priority, joining traffic gives way, lanes follow on round and any
+lane may leave. Slip roads give way to the road they join (even a class
+below) and join into the lane on their own side whatever angle they meet it
+at; designed slips, which are drawn to a dual carriageway's centreline, are
+steered onto the nearside edge of their carriageway so they taper into lane 1.
+Joining traffic accelerates along the end of the slip, lines itself up behind
+the traffic it is joining (closing up to about half its usual gap) and goes
+when the driver who will end up behind it only needs to ease off gently;
+whoever is nearer the merge point goes first, which is also who follows whom.
+Drivers on the main road move out a lane for joining traffic when they can.
+
+Traffic events (`src/sim/events/`) run in the worker in an `EventManager`. The
+definitions are a separate store slice (`events`), not part of the design
+document; the main thread sends the whole list whenever it changes and the
+worker reports each event's status about once a second. Events are anchored to
+a map position and found again on every rebuilt network (link ids change). They
+act on traffic only through small engine hooks: *held vehicles* (stopped and
+kept where they are, an ordinary obstruction in their lane that drivers behind
+move out of; never taken out by the gridlock breaker, nor are the queues behind
+them), and *speed zones* (lower speed over part of a link, optionally steering
+passing vehicles sideways round the obstruction), and *closed links* (`closeLink`:
+the router no longer uses the link, vehicles heading for it are rerouted unless
+they are already committed to it, nothing spawns on it, and those trapped on it
+wait). A held vehicle can be drawn skewed in its lane (a crash) or as an
+emergency vehicle (`look`). *Lane closures* (`closeLane`, roadworks): part of a lane is
+coned off; drivers leave it before the start (moving a lane at a time towards the nearest
+open lane when several are closed) and don't move back into it until past the end. A *soft*
+closure is a stop line (temporary lights at red): drivers who can still stop wait behind it,
+nobody changes lane for it. Cones, works vehicles, portable lights and barriers are scene
+props drawn by the vehicle layer (kinds 7–10). A closed link shows as density level 5
+(**Closed**) on the overlay. *Emergency vehicles* (`dispatch`): a police car, ambulance or
+fire engine put on the road as traffic with a destination on the event's link, on blue lights
+(`siren`). Their route ignores closures, they take junctions unless someone is already in the
+way, and the traffic up to 220 m ahead makes way: on a road with several lanes a corridor (the
+offside lane moves right, every other lane left; until the vehicle reaches the offside lane, either
+side of its own lane), on a single carriageway drivers slow and pull left and oncoming traffic slows
+by the centre line; vehicles making way are passed side by side (the track's order is not forced
+there), and the blue-light vehicle keeps to about 20 mph above them. Each event's crews are
+`Responder`s in the manager: they set off from the nearest hospital / fire station / police
+station within ~8 min (stations come from the tiles' `poi` layer, `decodeTile` reads roads and
+stations in one pass; a station joins whichever direction of its road reaches the incident
+soonest, from a reverse search of blue-light times `emergencyTimesTo`) or enter at the area edge
+timed like a crew from further away, leave the traffic when they get there and move into their
+parking spot on scene (along the edge of the road past the wreckage), then rejoin it to go back
+to their station, to hospital or out of the area. An event's stages follow the real arrivals.
+An air ambulance is drawn only (kind 11, a helicopter: rotor, shadow by height). *Pursuits*: the engine has
+a fleeing driver (`setFlee`: brisker driving parameters, a higher desired speed, its own lane choice
+`fleeLaneChange` / `fleeMove` that only moves into gaps both neighbours can stop for, and `tryOvertake` on
+single carriageways, which checks the whole oncoming lane, side roads and slips with `oncomingRoom` before
+pulling out and aborts if that stops holding; vehicles it is passing are marked `out` and ignored as leaders)
+and chasing patrol cars (`setChase`, `follow`, which re-route to it every half second). Each risky manoeuvre
+counts up `risky`, which the pursuit rolls against its risk setting. The event modules are `crew.ts` (shared
+helpers, `Responder`, `Helicopter`, `EventRun`), `collision.ts` (also the aftermath of a pursuit crash, with the
+wreck and patrol cars handed over) and `pursuit.ts` (the chase, the stinger and arrest, the escape and the
+tracking police helicopter); `manager.ts` keeps the list of runs. Event vehicles that aren't
+traffic (a car on the hard shoulder, a recovery truck) are "scene" vehicles the
+manager moves itself and the worker appends to each frame. Each event keeps its
+own clock in simulated seconds (paused with it, or with the traffic). Placing
+an event is a mode in `MapController`: the next click goes to the traffic
+controller instead of the active design tool. Markers are a GeoJSON layer.
+`EventManager` runs every event call through `guard`: an exception stops only
+that event (its status becomes `failed` with the message) and the worker wraps
+each message and tick, so one failure never stops the traffic. Single-carriageway
+overtakes use `passRun` (the stretch from the vehicle over straight, uncontrolled
+or priority junctions while the road stays one lane each way and the oncoming lane
+is clear) and `passAround` (who is ahead, behind and being passed, across junctions);
+oncoming drivers and the driver behind an overtaker that has to pull back in are
+told to stop short of it (`stopGap`), and a stranded overtaker comes to a stand
+rather than creeping on. The traffic controller keeps live events inside the
+simulated area (`area.ts`, `keepInside`) when the view is wider than the area can be.
+*Scenarios* (`scenario.ts`) send vehicles on trips: `spotsAt` finds every carriageway and direction
+under A and B, `engine.tripRoute` picks the quickest pair (free-flow time from link lengths and speeds),
+`startTrip` places each vehicle at A with a trip id and the distance along the last link where it arrives,
+and the engine reports arrivals and stuck removals through `takeTripEnds`. Trip vehicles carry frame flag 64
+(violet outline). Journey times use `engine.time`; a rebuild re-binds carried vehicles with `setTrip`, and
+removing the scenario hands them back to the traffic with `endTrip`.
+*Random incidents* (`incidents.ts`): the worker's `IncidentGenerator` is ticked every step on the simulation
+clock; when one is due (and fewer than the limit are running) it picks a kind and a spot (`incidentSpot`,
+links weighted by length × class traffic, inside the inner part of the area, spaced from other events) and
+posts an `incident` message. The traffic controller names the road and adds the event to the store with
+`auto: true`; it removes auto events once they are done (after 20 s) or unplaced. The generator only proposes:
+an incident is an ordinary event once it is in the list, so placed and random events share all their code.
+
+Route choice avoids turning round: a destination whose route doubles back
+within about 60 m (into a side road and straight out again, round a tiny block,
+through a gap in the central reserve) is only used when no other will do, and
+the router charges hairpin movements heavily. Joining a roundabout or a main
+road, drivers judge the gap with the traffic's real pace into the shared lane
+(slowing for the roundabout), and ignore traffic that still has to give way at
+an earlier entry itself.
+
+Vehicles are drawn by two instances of the vehicle layer. The graph builder
+marks where each link runs over a bridge or through a tunnel (`SimLink.levels`,
+sampled against the bridge/tunnel stretches of OSM roads and designed roads'
+structure spans), and the worker flags each vehicle raised or in a tunnel. The
+ground layer sits just below the first bridge layer, so vehicles passing under
+a bridge disappear beneath its deck; the raised layer sits just below the first
+symbol layer and draws only vehicles on bridges, over every road and under
+names and number plates. Vehicles in tunnels are not drawn. Zoomed
+out past the sprites the worker sends statistics only and the map does not
+repaint for traffic.

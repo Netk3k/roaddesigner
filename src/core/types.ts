@@ -2,36 +2,70 @@
 export type LngLat = [number, number];
 
 export type RoadTypeId =
-  | 'single-carriageway'
-  | 'dual-carriageway'
   | 'motorway'
-  | 'rural'
-  | 'urban'
+  | 'a-primary'
+  | 'a-road'
+  | 'b-road'
+  | 'country'
   | 'slip'
   | 'service';
 
+/**
+ * Map classification, using the same classes as OpenStreetMap/OpenMapTiles so
+ * that custom roads are coloured and labelled exactly like real roads.
+ */
+export type RoadClass = 'motorway' | 'trunk' | 'primary' | 'secondary' | 'tertiary' | 'minor' | 'service';
+
 export type SpeedUnit = 'mph' | 'km/h';
+
+/**
+ * Road-number plate, in UK traffic-sign colours: motorway (white on blue),
+ * primary route (yellow on green), non-primary A / B road (black on white).
+ * 'auto' picks one from the road number and class like the real map does.
+ */
+export type PlateStyle = 'auto' | 'motorway' | 'primary' | 'non-primary';
 
 export interface RoadProperties {
   name: string;
+  /** Road number, e.g. "M6", "A38", "B4144". Shown as a shield like real roads. */
+  ref: string;
   roadType: RoadTypeId;
+  roadClass: RoadClass;
+  /** Link/slip road (drawn and labelled like an OSM ramp). */
+  ramp: boolean;
+  oneway: boolean;
+  /**
+   * Dual carriageway: drawn as two parallel one-way carriageways either side
+   * of the centreline (left-hand traffic), separated by the central reserve.
+   */
+  dual: boolean;
+  /** Road-number plate style. */
+  plate: PlateStyle;
   /** Total running lanes across all carriageways. */
   lanes: number;
   /** Width of one running lane, metres. */
   laneWidth: number;
   /** Extra paved width beyond running lanes (shoulders, strips), metres. */
   shoulderWidth: number;
-  /** Central reserve width for divided roads, metres (0 = undivided). */
+  /** Central reserve width between the carriageways of a dual road, metres. */
   medianWidth: number;
   /** Overall road width, metres. Derived unless widthMode is 'manual'. */
   width: number;
   widthMode: 'auto' | 'manual';
   speedLimit: number;
   speedUnit: SpeedUnit;
-  /** CSS hex colour, e.g. "#4f7fd6". */
+  /** CSS hex colour used in "design colours" display mode. */
   colour: string;
   /** Smooth curve through the control points instead of straight segments. */
   curved: boolean;
+}
+
+/** A bridge or tunnel section, as distances (m) along the rendered centreline. */
+export interface StructureSpan {
+  id: string;
+  kind: 'bridge' | 'tunnel';
+  from: number;
+  to: number;
 }
 
 export interface Road {
@@ -39,11 +73,95 @@ export interface Road {
   /** Editable source geometry. The rendered centreline is derived from these. */
   controlPoints: LngLat[];
   properties: RoadProperties;
+  structures: StructureSpan[];
+}
+
+export type JunctionControl = 'priority' | 'signals' | 'roundabout' | 'mini-roundabout';
+
+/** A real-world (OSM) road leaving a junction, captured when the junction is made. */
+export interface OsmArm {
+  id: string;
+  osmId: number;
+  /** Compass bearing in degrees (0 = north, clockwise) pointing away from the junction. */
+  bearing: number;
+  width: number;
+  roadClass: string;
+  /** Usable length of the arm (m) before it bends away or ends. */
+  length: number;
+  name?: string;
+}
+
+export interface Junction {
+  id: string;
+  name: string;
+  position: LngLat;
+  control: JunctionControl;
+  /** Default kerb radius for every corner, metres. */
+  cornerRadius: number;
+  /** Per-corner overrides keyed by `${armA}|${armB}` (arms in anticlockwise order). */
+  cornerRadii: Record<string, number>;
+  /** Roundabout: inscribed circle radius and central island radius, metres. */
+  roundaboutRadius: number;
+  islandRadius: number;
+  /** Draw give-way / stop lines on approaches (visible when zoomed right in). */
+  markings: boolean;
+  osmArms: OsmArm[];
+  /** Arm ids excluded from the junction (they pass by without connecting). */
+  excludedArms: string[];
+  /**
+   * Movements traffic may not make, as `${fromArm}>${toArm}` (arm ids as in
+   * `junctionArms`): "no right turn", "no entry into …". Priority and signal
+   * junctions only. Absent: every movement allowed.
+   */
+  bannedTurns?: string[];
+  /** Traffic-light timings (signal junctions). Absent: the defaults (`DEFAULT_SIGNALS`). */
+  signals?: SignalTimings;
+}
+
+export interface SignalTimings {
+  /** 'opposite': opposite approaches get green together; 'each': one approach at a time. */
+  phasing: 'opposite' | 'each';
+  /** Green time of each approach, seconds, by arm id (a phase lasts as long as its longest green). */
+  green: Record<string, number>;
+  /** All-red time between phases, seconds (after 3 s of amber). */
+  allRed: number;
+}
+
+/** Green 18 s, then 3 s amber and 2 s all-red: what every signal junction ran before timings could be edited. */
+export const DEFAULT_GREEN = 18;
+export const DEFAULT_SIGNALS: SignalTimings = { phasing: 'opposite', green: {}, allRed: 2 };
+export const SIGNAL_AMBER = 3;
+export const DEFAULT_ALL_RED = 2;
+export const turnKey = (from: string, to: string) => `${from}>${to}`;
+
+/** OpenMapTiles attributes copied from a real road so edits render identically. */
+export interface OsmRoadAttributes {
+  class: string;
+  name?: string;
+  ref?: string;
+  oneway?: number;
+  ramp?: number;
+  brunnel?: string;
+  layer?: number;
+}
+
+/**
+ * A modification of a real-world road (OSM way). The original way is hidden
+ * from the map tiles by its id and `remaining` is drawn in its place with the
+ * same styling. An empty `remaining` means the whole road was removed.
+ */
+export interface OsmRoadEdit {
+  osmId: number;
+  attributes: OsmRoadAttributes;
+  original: LngLat[][];
+  remaining: LngLat[][];
 }
 
 /** The editable, undoable part of a project. */
 export interface DesignDocument {
   roads: Road[];
+  junctions: Junction[];
+  osmEdits: OsmRoadEdit[];
 }
 
 export interface MapViewState {
@@ -64,3 +182,5 @@ export interface Project {
   basemap?: Basemap;
   document: DesignDocument;
 }
+
+export const EMPTY_DOCUMENT: DesignDocument = { roads: [], junctions: [], osmEdits: [] };

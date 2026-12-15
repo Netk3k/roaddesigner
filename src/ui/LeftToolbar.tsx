@@ -1,40 +1,42 @@
 import type { ComponentType, SVGProps } from 'react';
 import { useAppStore, type ToolId } from '../state/store';
-import { IconDelete, IconDraw, IconEdit, IconJunction, IconSelect } from './icons';
+import { IconBridge, IconDraw, IconEdit, IconJunction, IconRemove, IconSelect } from './icons';
 
 interface ToolDef {
   id: ToolId;
   label: string;
-  key?: string;
+  short: string;
+  key: string;
   Icon: ComponentType<SVGProps<SVGSVGElement>>;
-  disabledReason?: string;
 }
 
 export const TOOLS: ToolDef[] = [
-  { id: 'select', label: 'Select', key: 'V', Icon: IconSelect },
-  { id: 'draw', label: 'Draw road', key: 'D', Icon: IconDraw },
-  { id: 'edit', label: 'Edit road', Icon: IconEdit, disabledReason: 'Coming in phase 2 (drag control points)' },
-  { id: 'delete', label: 'Delete', key: 'X', Icon: IconDelete },
-  { id: 'junction', label: 'Create junction', Icon: IconJunction, disabledReason: 'Coming in phase 4' },
+  { id: 'select', label: 'Select', short: 'Select', key: 'V', Icon: IconSelect },
+  { id: 'draw', label: 'Draw road', short: 'Draw', key: 'D', Icon: IconDraw },
+  { id: 'edit', label: 'Edit road (move / insert / delete points)', short: 'Edit', key: 'E', Icon: IconEdit },
+  { id: 'remove', label: 'Remove roads (whole / section / brush)', short: 'Remove', key: 'X', Icon: IconRemove },
+  { id: 'junction', label: 'Create junction', short: 'Junction', key: 'J', Icon: IconJunction },
+  { id: 'bridge', label: 'Bridge / tunnel', short: 'Bridge', key: 'B', Icon: IconBridge },
 ];
+
+export const TOOL_KEYS: Record<string, ToolId> = Object.fromEntries(TOOLS.map((t) => [t.key.toLowerCase(), t.id]));
 
 export function LeftToolbar() {
   const tool = useAppStore((s) => s.tool);
   const setTool = useAppStore((s) => s.setTool);
   return (
     <nav className="leftbar" aria-label="Tools">
-      {TOOLS.map(({ id, label, key, Icon, disabledReason }) => (
+      {TOOLS.map(({ id, label, short, key, Icon }) => (
         <button
           key={id}
           className={`tool-btn ${tool === id ? 'active' : ''}`}
           data-testid={`tool-${id}`}
           aria-pressed={tool === id}
-          disabled={!!disabledReason}
-          title={disabledReason ? `${label} – ${disabledReason}` : `${label}${key ? ` (${key})` : ''}`}
+          title={`${label} (${key})`}
           onClick={() => setTool(id)}
         >
           <Icon />
-          <span className="tool-label">{label.split(' ')[0]}</span>
+          <span className="tool-label">{short}</span>
         </button>
       ))}
     </nav>

@@ -1,0 +1,276 @@
+import { OSM_ROAD_CLASS_WIDTHS } from '../osmRoadClasses';
+import { createLocalProjection, type LocalProjection } from '../geometry/projection';
+import {
+  add, angleOf, arc, cross, dist, norm, perp, pointAt, nearestOnLine, scale, sub, type XY,
+} from '../geometry/polyline';
+import type { Junction, LngLat, Road } from '../types';
+import { reserveWidth } from '../roadPresets';
+import { roadGeometry } from './roadGeometry';
+
+/** One road leaving the junction, in local metres around the junction centre. */
+export interface JunctionArm {
+  id: string;
+  /** Unit vector pointing away from the junction. */
+  dir: XY;
+  halfWidth: number;
+  /** Usable straight-ish length available for kerb returns (m). */
+  length: number;
+  roadClass: string;
+  colour: string;
+  label: string;
+  roadId?: string;
+  /** Central reserve width of a designed dual carriageway (0 otherwise). */
+  medianWidth: number;
+  osm: boolean;
+  /** Traffic can come into the junction along this arm (false: a one-way road leading away). */
+  inbound: boolean;
+  /** Traffic can leave the junction along this arm (false: a one-way road leading in). */
+  outbound: boolean;
+}
+
+export interface CornerInfo {
+  key: string;
+  armA: JunctionArm;
+  armB: JunctionArm;
+  radius: number;
+  maxRadius: number;
+}
+
+export interface JunctionShapes {
+  /**
+   * Paved areas, drawn under road surfaces (kerb returns, flares) or, with
+   * `onTop`, over them (the roundabout circulatory carriageway, which roads
+   * running into the junction must not show through).
+   */
+  fills: { ring: XY[]; roadClass: string; colour: string; onTop?: boolean }[];
+  /** Breaks in a dual carriageway's central reserve where other roads cross it. */
+  medianGaps: { line: XY[]; roadClass: string; colour: string; medianWidth: number }[];
+  /** Kerb lines, drawn with the road casings. */
+  kerbs: XY[][];
+  /** Raised/painted central islands, drawn above the road surfaces. */
+  islands: { ring: XY[]; painted: boolean }[];
+  islandKerbs: XY[][];
+  markings: { line: XY[]; kind: 'giveway' | 'stop' }[];
+  /**
+   * Traffic signal heads (signal junctions): one at the nearside of each
+   * approach at its stop line, and one on the central reserve of a dual
+   * carriageway. `arm` is the approach it controls.
+   */
+  signals: { at: XY; arm: string }[];
+  corners: CornerInfo[];
+  arms: JunctionArm[];
+}
+
+/** Rank used to decide major/minor arms and junction colours. */
+export const classRank = (c: string) => OSM_ROAD_CLASS_WIDTHS[c]?.rank ?? 0;
+
+export function defaultCornerRadius(roadClass: string): number {
+  return ({ motorway: 15, trunk: 15, primary: 12, secondary: 10, tertiary: 8, minor: 6, service: 4 } as Record<string, number>)[roadClass] ?? 6;
+}
+
+/** How close (m) a road must pass to the junction point to join it. */
+export const connectTolerance = (halfWidth: number) => Math.max(2, halfWidth * 0.75);
+
+/** Bearing (deg, clockwise from north) → local unit vector (x east, y north). */
+export const bearingToDir = (b: number): XY => [Math.sin((b * Math.PI) / 180), Math.cos((b * Math.PI) / 180)];
+export const dirToBearing = (d: XY) => ((Math.atan2(d[0], d[1]) * 180) / Math.PI + 360) % 360;
+
+/** Arms of a junction from the designed roads passing through it plus captured real-world arms. */
+/** Lon/lat bounding box of each road's centreline (by control points, like its geometry). */
+const boxCache = new WeakMap<LngLat[], { curved: boolean; box: [number, number, number, number] }>();
+
+function roadBox(road: Road): [number, number, number, number] {
+  const hit = boxCache.get(road.controlPoints);
+  if (hit && hit.curved === road.properties.curved) return hit.box;
+  const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [x, y] of roadGeometry(road).line) {
+    if (x < box[0]) box[0] = x;
+    if (y < box[1]) box[1] = y;
+    if (x > box[2]) box[2] = x;
+    if (y > box[3]) box[3] = y;
+  }
+  boxCache.set(road.controlPoints, { curved: road.properties.curved, box });
+  return box;
+}
+
+/**
+ * The roads that pass within `metres` of a point (by bounding box: a quick
+ * filter before the exact test, so a junction only looks at roads near it).
+ */
+export function roadsNear(at: LngLat, roads: Road[], metres = 60): Road[] {
+  return roadsInBox([at[0], at[1], at[0], at[1]], roads, metres);
+}
+
+/** The roads whose bounding box comes within `metres` of a lon/lat box [west, south, east, north]. */
+export function roadsInBox(box: [number, number, number, number], roads: Road[], metres = 20): Road[] {
+  const dLat = metres / 111320, dLng = dLat / Math.max(0.05, Math.cos((((box[1] + box[3]) / 2) * Math.PI) / 180));
+  return roads.filter((r) => {
+    const b = roadBox(r);
+    return b[0] <= box[2] + dLng && b[2] >= box[0] - dLng && b[1] <= box[3] + dLat && b[3] >= box[1] - dLat;
+  });
+}
+
+export function junctionArms(j: Junction, roads: Road[], proj = createLocalProjection(j.position)): JunctionArm[] {
+  const arms: JunctionArm[] = [];
+  for (const road of roadsNear(j.position, roads)) {
+    const g = roadGeometry(road, proj);
+    if (g.length < 1) continue;
+    const half = road.properties.width / 2;
+    const near = nearestOnLine(g.xy, [0, 0], g.cum);
+    if (near.offset > connectTolerance(half)) continue;
+    const base = {
+      halfWidth: half, roadClass: road.properties.roadClass, colour: road.properties.colour,
+      label: road.properties.name || road.properties.ref || 'Unnamed road', roadId: road.id, osm: false,
+      medianWidth: reserveWidth(road.properties),
+    };
+    // A one-way road (one way in its drawing direction) runs away from the junction on its forward arm.
+    const oneway = road.properties.oneway && !road.properties.dual;
+    // Direction of the road where it leaves the junction (close in, so a road
+    // that curves away right after the junction still gets the right angle).
+    const probe = (d: number) => Math.max(Math.min(d, Math.max(half * 2, 8)), 0.5);
+    const fwdLen = g.length - near.along;
+    const backLen = near.along;
+    if (fwdLen > 1) {
+      const p = pointAt(g.xy, near.along + probe(fwdLen), g.cum).point;
+      arms.push({ ...base, id: `${road.id}:f`, dir: norm(p), length: fwdLen, inbound: !oneway, outbound: true });
+    }
+    if (backLen > 1) {
+      const p = pointAt(g.xy, near.along - probe(backLen), g.cum).point;
+      arms.push({ ...base, id: `${road.id}:b`, dir: norm(p), length: backLen, inbound: true, outbound: !oneway });
+    }
+  }
+  for (const a of j.osmArms) {
+    arms.push({
+      id: a.id, dir: bearingToDir(a.bearing), halfWidth: a.width / 2, length: a.length, roadClass: a.roadClass,
+      colour: '#ffffff', label: a.name || `Existing ${a.roadClass} road`, osm: true, medianWidth: 0, inbound: true, outbound: true,
+    });
+  }
+  return arms
+    .filter((a) => !j.excludedArms.includes(a.id))
+    .sort((a, b) => angleOf(a.dir) - angleOf(b.dir));
+}
+
+const TWO_PI = Math.PI * 2;
+
+const majorOf = (arms: JunctionArm[]) => arms.reduce((m, a) => (classRank(a.roadClass) > classRank(m.roadClass) ? a : m), arms[0]);
+
+/**
+ * Build the paved shape of a junction in local metres (centre = [0, 0]).
+ *
+ * Priority / signal junctions join plainly, the way the base map draws real
+ * junctions: the roads overlap, and only the central reserve of a dual
+ * carriageway is opened across side roads (plus optional markings).
+ * Roundabouts get a circulatory carriageway and a central island; the arms
+ * run straight into the ring.
+ */
+export function buildJunctionShapes(j: Junction, arms: JunctionArm[]): JunctionShapes {
+  const shapes: JunctionShapes = { fills: [], kerbs: [], islands: [], islandKerbs: [], markings: [], medianGaps: [], corners: [], signals: [], arms };
+  if (arms.length < 2 && j.control !== 'roundabout') return shapes;
+  const C: XY = [0, 0];
+  const major = arms.length ? majorOf(arms) : null;
+
+  if (j.control === 'roundabout') {
+    const R = Math.max(j.roundaboutRadius, (major?.halfWidth ?? 4) + 4);
+    const island = Math.min(j.islandRadius, R - 4);
+    const ringClass = major?.roadClass ?? 'minor';
+    shapes.fills.push({ ring: closed(arc(C, R, 0, TWO_PI)), roadClass: ringClass, colour: major?.colour ?? '#ffffff', onTop: true });
+    shapes.kerbs.push(arc(C, R, 0, TWO_PI));
+    // (No entry/exit flares: the arms simply run into the ring, which is drawn over them.)
+    for (const arm of arms) {
+      if (j.markings) shapes.markings.push({ line: acrossArm(arm, R + 0.5), kind: 'giveway' });
+    }
+    if (island > 0.5) {
+      const ring = closed(arc(C, island, 0, TWO_PI));
+      shapes.islands.push({ ring, painted: false });
+      shapes.islandKerbs.push(ring);
+    }
+    return shapes;
+  }
+
+  // Priority / signal junctions join "vanilla", like the base map: the roads
+  // simply overlap (all casings are drawn beneath all road fills), with no
+  // kerb-return fillets at the corners.
+
+  // Dual carriageways passing through: open the central reserve across the side roads.
+  for (const a of arms) {
+    if (a.medianWidth <= 0 || !a.id.endsWith(':f')) continue;
+    const back = arms.find((b) => b.id === `${a.roadId}:b`);
+    if (!back) continue;
+    let reach = 0;
+    for (const o of arms) {
+      if (o.roadId === a.roadId) continue;
+      const sin = Math.abs(cross(a.dir, o.dir));
+      if (sin < 0.2) continue;
+      reach = Math.max(reach, o.halfWidth / sin + 2.5);
+    }
+    if (reach === 0) continue;
+    const ext = (arm: JunctionArm) => scale(arm.dir, Math.min(reach, arm.length));
+    shapes.medianGaps.push({ line: [ext(back), C, ext(a)], roadClass: a.roadClass, colour: a.colour, medianWidth: a.medianWidth });
+  }
+
+  if (j.control === 'mini-roundabout') {
+    const r = Math.min(2, Math.max(1, j.islandRadius));
+    shapes.islands.push({ ring: closed(arc(C, r, 0, TWO_PI)), painted: true });
+  }
+
+  // Signal heads face the traffic coming in on each arm, on its nearside (traffic keeps left) at the stop line.
+  if (j.control === 'signals') {
+    for (const arm of arms) {
+      if (!arm.inbound) continue;
+      const d = stopLineDistance(arm, arms);
+      const c = scale(arm.dir, d), near = scale(perp(arm.dir), -1);
+      shapes.signals.push({ at: add(c, scale(near, arm.halfWidth + 0.8)), arm: arm.id });
+      if (arm.medianWidth > 1.5) shapes.signals.push({ at: add(c, scale(near, arm.medianWidth / 2 - 0.4)), arm: arm.id });
+    }
+  }
+
+  if (j.markings && arms.length >= 2) {
+    const topRank = classRank(major!.roadClass);
+    for (const arm of arms) {
+      const isMinor = classRank(arm.roadClass) < topRank;
+      const controlled = j.control === 'signals' || j.control === 'mini-roundabout' || isMinor;
+      if (!controlled) continue;
+      const d = stopLineDistance(arm, arms);
+      shapes.markings.push({ line: acrossArm(arm, d), kind: j.control === 'signals' ? 'stop' : 'giveway' });
+    }
+  }
+  return shapes;
+}
+
+/** Distance from the centre at which an approach clears the other roads. */
+function stopLineDistance(arm: JunctionArm, arms: JunctionArm[]): number {
+  let d = 2;
+  for (const o of arms) {
+    if (o === arm) continue;
+    const sin = Math.abs(cross(arm.dir, o.dir));
+    if (sin < 0.2) continue;
+    d = Math.max(d, o.halfWidth / sin + arm.halfWidth * Math.abs(arm.dir[0] * o.dir[0] + arm.dir[1] * o.dir[1]) / sin);
+  }
+  return Math.min(d + 1.5, Math.max(2, arm.length - 1));
+}
+
+function acrossArm(arm: JunctionArm, d: number): XY[] {
+  const c = scale(arm.dir, d);
+  const n = scale(perp(arm.dir), arm.halfWidth - 0.3);
+  return [sub(c, n), add(c, n)];
+}
+
+function closed(ring: XY[]): XY[] {
+  const first = ring[0], last = ring[ring.length - 1];
+  return dist(first, last) < 1e-9 ? ring : [...ring, first];
+}
+
+/** Shapes in lon/lat for rendering. */
+/** Shapes of each junction, kept while the junction and the roads near it are unchanged. */
+const shapeCache = new WeakMap<Junction, { near: Road[]; result: { shapes: JunctionShapes; proj: LocalProjection; toLL: (xy: XY) => LngLat } }>();
+
+export function junctionShapesLngLat(j: Junction, roads: Road[]): { shapes: JunctionShapes; proj: LocalProjection; toLL: (xy: XY) => LngLat } {
+  const near = roadsNear(j.position, roads);
+  const hit = shapeCache.get(j);
+  if (hit && hit.near.length === near.length && hit.near.every((r, i) => r === near[i])) return hit.result;
+  const proj = createLocalProjection(j.position);
+  const shapes = buildJunctionShapes(j, junctionArms(j, near, proj));
+  const result = { shapes, proj, toLL: proj.toLngLat };
+  shapeCache.set(j, { near, result });
+  return result;
+}
