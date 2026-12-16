@@ -88,7 +88,7 @@ state of every system after Phase 4, see [SYSTEMS_OVERVIEW.md](SYSTEMS_OVERVIEW.
 - [ ] Peak / off-peak profiles; optionally calibrated with DfT counts and ONS
       population
 
-## Phase 5 – Lane-level rendering (in progress, see PHASE5_PLAN.md)
+## Phase 5 – Lane-level rendering (done, see PHASE5_PLAN.md)
 - [x] Lane markings (edge lines, lane dividers, centre lines, warning lines,
       broken edges at side roads and merges) via metric line offsets
 - [x] Hard shoulders, hard strips and central reserve (grass or paved, with a
@@ -100,7 +100,7 @@ state of every system after Phase 4, see [SYSTEMS_OVERVIEW.md](SYSTEMS_OVERVIEW.
 - [x] Junction and merge markings: paved gores with chevrons or hatching where
       roads join and leave, lane arrows on multi-lane approaches, ghost
       islands with right-turn lanes (drawn and driven)
-- Polygon (footprint) generation for each road for accurate GIS export
+- [x] Polygon (footprint) generation for each road for accurate GIS export
 
 ## Phase 6 – Interchanges & network
 - Automatic slip-road generation (diverge/merge tapers) from the motorway preset

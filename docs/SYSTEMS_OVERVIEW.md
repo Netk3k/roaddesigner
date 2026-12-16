@@ -10,8 +10,8 @@ do next. Measurements are from this review unless marked otherwise.
 | | |
 |---|---|
 | Code | ~20,900 lines of TypeScript / TSX / CSS in 101 files (React 19, MapLibre GL 6, Zustand 5, Vite 8) |
-| Unit tests | 252, all passing (27 files, ~10 s) |
-| End-to-end checks | 210 in a real browser on real map data, all passing (Phase 2: 43, Phase 3: 44, Phase 4: 80, fixes before Phase 5: 14, Phase 5: 29) |
+| Unit tests | 259, all passing (28 files, ~10 s) |
+| End-to-end checks | 212 in a real browser on real map data, all passing (Phase 2: 43, Phase 3: 44, Phase 4: 80, fixes before Phase 5: 14, Phase 5: 31) |
 | Type check | clean |
 | Dependencies | 6 runtime; `npm audit`: 0 vulnerabilities; all within a patch release of latest |
 | Bundle | 1.5 MB app script (mostly MapLibre) + 0.5 MB MapLibre worker + 0.17 MB traffic worker |
@@ -106,7 +106,9 @@ waiting for every lane to be empty. Stage 4 added junction and merge
 markings: paved gores with chevrons (or hatching) where roads join and leave,
 lane arrows on multi-lane approaches, and ghost islands at priority junctions
 (the main road widens with a right-turn lane each way, which the simulation
-uses). Export footprints are the remaining stage (see PHASE5_PLAN.md).
+uses). Stage 5 added road footprints to the GeoJSON export: a polygon per
+carriageway, shoulder, strip, reserve, gore and merge, fitting together
+without overlaps. Phase 5 is complete (see PHASE5_PLAN.md).
 
 ## 5. Junctions
 

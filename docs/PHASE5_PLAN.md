@@ -123,6 +123,24 @@ so they can be checked and adjusted in one place.
      them. Saved with the project; the option tells you when no road
      qualifies (dual or one-way roads, or a T where the main road isn't the
      through road).
-5. **Footprints for export.** A polygon per carriageway, shoulder and
-   reserve of every designed road (and the junction areas), added to the
-   GeoJSON export for accurate GIS work. Tests, docs and the playtest zip.
+5. **Footprints for export.** *(done)* The GeoJSON export gains a
+   `road-footprint` polygon for every part of every designed road, built from
+   the same cross-sections the map draws (`roadFootprints` in
+   `core/network/roadBands.ts`), so they follow lane changes, tapers into
+   other roads and ghost islands:
+   - `carriageway`: the running lanes (a dual road's two carriageways
+     separately, with `direction`; a two-way road's both ways together,
+     ghost island included);
+   - `shoulder` and `strip`: hard shoulders and hard strips;
+   - `reserve`: the central reserve, `surface` grass or paved;
+   - `gore`: the paved wedge where a road joins or leaves another;
+   - `merge`: where a road runs onto another without a junction (a slip
+     road's merge), the part of it outside the other road.
+   Each has `roadId`, `roadClass`, `level` (ground / bridge / tunnel) and
+   `areaSqMetres`. They tile the road without overlapping each other or the
+   junction areas: a road's footprint stops where it enters a junction (the
+   `junction-area` polygons cover the rest), and merge and gore pieces are cut
+   back where they would cover another footprint (with the small
+   `polygon-clipping` library, at export only). Rings are closed and
+   anticlockwise (RFC 7946). Checked by tests that the parts add up to the
+   road's width × length and that no two polygons overlap.

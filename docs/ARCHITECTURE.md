@@ -222,6 +222,17 @@ the junction; the turn-lane section has one more lane that way, flagged
 `pocketF` / `pocketB` and set as `SimLink.pocket`, and `laneMapping` lets
 only right turns leave from a pocket link's offside lane.
 
+### Export footprints (Phase 5)
+
+`roadBands.ts` builds bands and footprints from one helper (`ribbonKit`: the
+cross-section, structure pieces, and a ribbon between two offsets along a
+stretch). `roadFootprints` returns the running carriageways, shoulders and
+strips, reserve, gores and `merge` pieces (a road's whole width where it runs
+onto another), in the road's local metres; it leaves out the stretches inside
+junctions (`zones.stop`) and keeps tunnels. `geojsonExport` projects them to
+lon/lat, orients rings anticlockwise, and cuts merge and gore pieces back
+where they cover another footprint (`polygon-clipping`, bounding boxes first).
+
 ### Real-road lane markings
 
 `map/layers/osmMarkings.ts` adds style layers on the vector tiles, one per

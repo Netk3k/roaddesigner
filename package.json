@@ -15,6 +15,7 @@
     "@mapbox/vector-tile": "^3.0.0",
     "maplibre-gl": "^6.22.0",
     "pbf": "^5.2.1",
+    "polygon-clipping": "^0.15.7",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"

@@ -1221,6 +1221,32 @@ async function phase5() {
   await page.waitForTimeout(300);
   check('Ghost island: undo turns it off', !(await page.evaluate(() => window.__roadDesigner.store.getState().history.present.junctions.find((j) => j.id === 'jt')?.ghostIsland)));
   await page.evaluate(() => window.__roadDesigner.store.getState().selectJunction(null));
+
+  // ---- Stage 5: road footprints in the GeoJSON export ----
+  const [fpDl] = await Promise.all([page.waitForEvent('download'), page.click('[data-testid=export-geojson]')]);
+  const fpJson = JSON.parse(fs.readFileSync(await fpDl.path(), 'utf8'));
+  const fps = fpJson.features.filter((f) => f.properties.featureType === 'road-footprint');
+  const mParts = new Set(fps.filter((f) => f.properties.roadId === mId).map((f) => `${f.properties.part}${f.properties.direction ? ':' + f.properties.direction : ''}`));
+  const polygonsOk = fps.every((f) => f.geometry.type === 'Polygon' && f.geometry.coordinates[0].length >= 4
+    && JSON.stringify(f.geometry.coordinates[0][0]) === JSON.stringify(f.geometry.coordinates[0].at(-1)) && f.properties.areaSqMetres > 0);
+  check('Export: road footprints – each carriageway, shoulder, strip and the reserve of the motorway as polygons',
+    ['carriageway:forward', 'carriageway:backward', 'shoulder:forward', 'shoulder:backward', 'reserve'].every((k) => mParts.has(k)) && polygonsOk,
+    `${fps.length} footprint polygon(s): ${[...mParts].join(', ')}`);
+  check('Export: the slip road\'s gore and the junction areas are included',
+    fps.some((f) => f.properties.roadId === slipId && f.properties.part === 'gore') && fpJson.features.some((f) => f.properties.featureType === 'junction-area'),
+    `${fps.filter((f) => f.properties.part === 'gore').length} gore(s)`);
+  fs.writeFileSync(path.join(SHOTS, 'export-footprints.geojson'), JSON.stringify(fpJson));
+  // A picture of what was exported: the polygons over the map, coloured by part.
+  await page.evaluate((data) => {
+    const m = window.__roadDesigner.controller.map;
+    m.addSource('e2e-fp', { type: 'geojson', data });
+    m.addLayer({ id: 'e2e-fp', type: 'fill', source: 'e2e-fp', paint: {
+      'fill-color': ['match', ['coalesce', ['get', 'part'], 'junction'], 'carriageway', '#4a7bd0', 'shoulder', '#e0a020', 'strip', '#e07020', 'reserve', '#3a9a4a', 'gore', '#c03fb0', 'merge', '#40b0c0', '#888888'],
+      'fill-opacity': 0.75, 'fill-outline-color': '#111111' } });
+  }, { type: 'FeatureCollection', features: fpJson.features.filter((f) => ['road-footprint', 'junction-area'].includes(f.properties.featureType)) });
+  await jump(at(-120, -95), 17.4);
+  await shot('81-export-footprints');
+  await page.evaluate(() => { const m = window.__roadDesigner.controller.map; m.removeLayer('e2e-fp'); m.removeSource('e2e-fp'); });
 }
 
 async function fixes() {
