@@ -1039,6 +1039,47 @@ async function phase5() {
   const after = await parts();
   check('Lane markings: follow an edit (four lanes: lane lines appear)', after > before + 2, `${before} → ${after} line pieces in view`);
   await shot('72-lane-markings-four-lanes');
+
+  // ---- Stage 2: carriageway bands (verges, hard shoulders and strips, central reserve and barrier) ----
+  const BAND_LAYERS = ['rd-bands-ground-under', 'rd-bands-ground-barrier', 'rd-bands-ground-over', 'rd-bands-bridge-under', 'rd-bands-bridge-barrier', 'rd-bands-bridge-over'];
+  const bandsAt = (center, zoom) => page.evaluate(async ([c, z, layers]) => {
+    const m = window.__roadDesigner.controller.map;
+    m.jumpTo({ center: c, zoom: z, bearing: 0, pitch: 0 });
+    await new Promise((r) => m.once('idle', r));
+    const fs = m.queryRenderedFeatures({ layers });
+    return [...new Set(fs.map((f) => `${f.properties.level}|${f.properties.band}|${f.properties.surface ?? ''}`))].sort();
+  }, [center, zoom, BAND_LAYERS]);
+  const bfar = await bandsAt(at(0, -120), 15.5);
+  check('Bands: not drawn when zoomed out', bfar.length === 0, JSON.stringify(bfar));
+  const bm = await bandsAt(at(0, -120), 18.3);
+  check('Bands: a motorway has verges, hard shoulders, strips and a grass reserve with a barrier',
+    ['ground|verge|grass', 'ground|shoulder|paved', 'ground|strip|paved', 'ground|reserve|grass', 'ground|barrier|'].every((k) => bm.includes(k)), JSON.stringify(bm));
+  check('Bands: on the bridge a paved reserve and the shoulders, no verges',
+    bm.includes('bridge|reserve|paved') && bm.includes('bridge|shoulder|paved') && !bm.includes('bridge|verge|grass'), JSON.stringify(bm));
+  await shot('73-bands-motorway');
+  // The reserve surface can be chosen in the road's properties.
+  const mId = await page.evaluate(() => window.__roadDesigner.store.getState().history.present.roads[0].id);
+  await page.evaluate((id) => window.__roadDesigner.store.getState().selectRoad(id), mId);
+  await page.waitForSelector('[data-testid=prop-reserve-surface]');
+  await page.selectOption('[data-testid=prop-reserve-surface]', 'paved');
+  await page.waitForTimeout(300);
+  const paved = await bandsAt(at(-200, -120), 18.3);
+  check('Bands: the reserve surface follows the road\'s setting (paved)', paved.includes('ground|reserve|paved') && !paved.includes('ground|reserve|grass'), JSON.stringify(paved));
+  await page.selectOption('[data-testid=prop-reserve-surface]', 'auto');
+  await page.evaluate(() => window.__roadDesigner.store.getState().selectRoad(null));
+  // A T-junction: verges along both roads, nothing of the side road's verge over the main road.
+  const bt = await bandsAt(at(0, 60), 18.5);
+  check('Bands: verges along an A road and a B road', bt.includes('ground|verge|grass'), JSON.stringify(bt));
+  // Toggle in the layers menu (independent of the lane markings).
+  await page.click('[data-testid=map-options]');
+  await page.click('[data-testid=toggle-road-bands]');
+  const boff = await bandsAt(at(0, -120), 18.3);
+  const moff = await rendered(at(0, -120), 18.5);
+  check('Bands: the layers menu switches them off (markings stay)', boff.length === 0 && moff.ground > 0, `${JSON.stringify(boff)}, ${moff.ground} marking feature(s)`);
+  await page.click('[data-testid=toggle-road-bands]');
+  await page.click('[data-testid=map-options]');
+  const bon = await bandsAt(at(0, -120), 18.3);
+  check('Bands: and back on', bon.length > 0);
 }
 
 async function fixes() {

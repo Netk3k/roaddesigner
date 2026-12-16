@@ -10,8 +10,8 @@ do next. Measurements are from this review unless marked otherwise.
 | | |
 |---|---|
 | Code | ~18,100 lines of TypeScript / TSX / CSS in 90 files (React 19, MapLibre GL 6, Zustand 5, Vite 8) |
-| Unit tests | 213, all passing (23 files, ~8 s) |
-| End-to-end checks | 188 in a real browser on real map data, all passing (Phase 2: 43, Phase 3: 44, Phase 4: 80, fixes before Phase 5: 13, Phase 5: 8) |
+| Unit tests | 222, all passing (24 files, ~8 s) |
+| End-to-end checks | 196 in a real browser on real map data, all passing (Phase 2: 43, Phase 3: 44, Phase 4: 80, fixes before Phase 5: 13, Phase 5: 16) |
 | Type check | clean |
 | Dependencies | 6 runtime; `npm audit`: 0 vulnerabilities; all within a patch release of latest |
 | Bundle | 1.5 MB app script (mostly MapLibre) + 0.5 MB MapLibre worker + 0.17 MB traffic worker |
@@ -92,8 +92,10 @@ roads are written to the map by difference, so only changed tiles redraw.
 **Health.** Good. The fillet and flare glitches from earlier phases are gone
 (flares on roundabouts were removed for that reason).
 
-**Not yet.** Lane markings, hard-shoulder and verge bands, and lane drops are
-Phase 5 on the roadmap.
+**Phase 5 so far.** Lane markings and carriageway bands (verges, hard
+shoulders and strips, central reserve and barrier) are drawn from zoom 17;
+lane drops, junction hatching and export footprints are the remaining stages
+(see PHASE5_PLAN.md).
 
 ## 5. Junctions
 

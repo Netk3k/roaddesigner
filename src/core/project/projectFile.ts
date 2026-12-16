@@ -114,6 +114,7 @@ function parseRoadFeature(f: unknown, index: number): Road {
     laneWidth: num(props.laneWidth, base.laneWidth),
     shoulderWidth: num(props.shoulderWidth, base.shoulderWidth),
     medianWidth: num(props.medianWidth, base.medianWidth),
+    ...(props.reserveSurface === 'grass' || props.reserveSurface === 'paved' ? { reserveSurface: props.reserveSurface } : {}),
     width: num(props.width, base.width),
     widthMode: props.widthMode === 'manual' ? 'manual' : 'auto',
     speedLimit: num(props.speedLimit, base.speedLimit),

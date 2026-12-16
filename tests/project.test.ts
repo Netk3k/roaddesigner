@@ -36,6 +36,14 @@ const project: Project = {
 };
 
 describe('project file', () => {
+  it('keeps a chosen central reserve surface (and leaves it unset otherwise)', () => {
+    const r0 = project.document.roads[0];
+    const withSurface: Project = { ...project, document: { ...project.document, roads: [{ ...r0, properties: { ...r0.properties, reserveSurface: 'paved' } }, project.document.roads[1]] } };
+    const back = parseProject(serializeProject(withSurface));
+    expect(back.document.roads[0].properties.reserveSurface).toBe('paved');
+    expect('reserveSurface' in back.document.roads[1].properties).toBe(false);
+  });
+
   it('keeps overhead roundabouts', () => {
     const j0 = project.document.junctions[0];
     const p2: Project = { ...project, document: { ...project.document, junctions: [{ ...j0, overhead: true }] } };

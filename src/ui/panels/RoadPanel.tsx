@@ -2,6 +2,7 @@ import { formatLength } from '../../core/geometry/measure';
 import { roadGeometry } from '../../core/network/roadGeometry';
 import { isNumberedClass } from '../../core/network/roadNumbers';
 import { addStructure, reverseRoadInDocument } from '../../core/network/roadOps';
+import { autoReserveSurface } from '../../core/network/roadBands';
 import { ROAD_CLASS_LABELS, ROAD_CLASS_ORDER, ROAD_PRESETS, ROAD_TYPE_ORDER, canBeDual } from '../../core/roadPresets';
 import type { Road, RoadClass, RoadTypeId, StructureSpan } from '../../core/types';
 import { suggestRoadRef } from '../../map/designOps';
@@ -92,6 +93,16 @@ export function RoadPanel({ road, title = 'Road properties' }: { road: Road; tit
         {p.dual && (
           <Field label="Central reserve">
             <NumberInput testId="prop-reserve" value={p.medianWidth} min={0.5} max={60} step={0.1} unit="m" onChange={(v) => set({ medianWidth: v }, 'median')} />
+          </Field>
+        )}
+        {p.dual && (
+          <Field label="Reserve surface" hint="Drawn when zoomed right in">
+            <select data-testid="prop-reserve-surface" value={p.reserveSurface ?? 'auto'}
+              onChange={(e) => set({ reserveSurface: e.target.value === 'auto' ? undefined : (e.target.value as 'grass' | 'paved') })}>
+              <option value="auto">Auto ({autoReserveSurface(p)})</option>
+              <option value="grass">Grass</option>
+              <option value="paved">Paved</option>
+            </select>
           </Field>
         )}
       </div>

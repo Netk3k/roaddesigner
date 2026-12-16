@@ -6,6 +6,7 @@ import { plateFor } from '../core/network/plates';
 import { classRank, isOverhead, junctionShapesLngLat } from '../core/network/junctionGeometry';
 import { roadGeometry } from '../core/network/roadGeometry';
 import { markingZones, roadMarkings } from '../core/network/laneMarkings';
+import { roadBands } from '../core/network/roadBands';
 import { osmRoadWidth } from '../core/osmRoadClasses';
 import type { DesignDocument, Road, RoadProperties, StructureSpan } from '../core/types';
 
@@ -203,6 +204,56 @@ export function markingFeatures(doc: DesignDocument): FC {
         })),
       };
       markingCache.set(road, hit);
+    }
+    for (const f of hit.features) features.push(f);
+  }
+  return fc(features);
+}
+
+/**
+ * Carriageway bands of each road (verges, hard shoulders and strips, the
+ * central reserve and its barrier): one multi-polygon per level, band and
+ * surface, kept while the road, its tapers and the junctions along it stay
+ * the same.
+ */
+const bandCache = new WeakMap<Road, { key: string; features: GeoJSON.Feature[] }>();
+
+export function bandFeatures(doc: DesignDocument): FC {
+  const features: GeoJSON.Feature[] = [];
+  const tapers = designTapers(doc);
+  const zones = markingZones(doc);
+  for (const road of doc.roads) {
+    const t = tapers.get(road.id), z = zones.get(road.id);
+    const key = JSON.stringify([t ?? 0, z ?? 0]);
+    let hit = bandCache.get(road);
+    if (!hit || hit.key !== key) {
+      const g = roadGeometry(road);
+      const { bands, barriers } = roadBands(road, t, z);
+      const groups = new Map<string, { level: string; band: string; surface: string; rings: [number, number][][] }>();
+      for (const b of bands) {
+        const level = b.structure === 'bridge' ? 'bridge' : 'ground';
+        const k = `${level}|${b.kind}|${b.surface}`;
+        let grp = groups.get(k);
+        if (!grp) groups.set(k, (grp = { level, band: b.kind, surface: b.surface, rings: [] }));
+        grp.rings.push(b.ring.map(g.proj.toLngLat));
+      }
+      const own: GeoJSON.Feature[] = [...groups.values()].map((grp) => ({
+        type: 'Feature',
+        geometry: { type: 'MultiPolygon', coordinates: grp.rings.map((r) => [r]) },
+        properties: { id: road.id, level: grp.level, band: grp.band, surface: grp.surface, class: road.properties.roadClass },
+      }));
+      for (const level of ['ground', 'bridge'] as const) {
+        const lines = barriers.filter((b) => (b.structure === 'bridge' ? 'bridge' : 'ground') === level).map((b) => b.xy.map(g.proj.toLngLat));
+        if (lines.length) {
+          own.push({
+            type: 'Feature',
+            geometry: { type: 'MultiLineString', coordinates: lines },
+            properties: { id: road.id, level, band: 'barrier', class: road.properties.roadClass },
+          });
+        }
+      }
+      hit = { key, features: own };
+      bandCache.set(road, hit);
     }
     for (const f of hit.features) features.push(f);
   }

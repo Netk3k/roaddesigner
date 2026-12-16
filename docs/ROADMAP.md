@@ -91,8 +91,9 @@ state of every system after Phase 4, see [SYSTEMS_OVERVIEW.md](SYSTEMS_OVERVIEW.
 ## Phase 5 – Lane-level rendering (in progress, see PHASE5_PLAN.md)
 - [x] Lane markings (edge lines, lane dividers, centre lines, warning lines,
       broken edges at side roads and merges) via metric line offsets
+- [x] Hard shoulders, hard strips, central reserve (grass or paved, with a
+      barrier) and verges as separate bands
 - Per-carriageway lane configuration (e.g. lane drops, climbing lanes)
-- Hard shoulders, central reserve, verges as separate bands
 - Polygon (footprint) generation for each road for accurate GIS export
 
 ## Phase 6 – Interchanges & network

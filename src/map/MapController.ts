@@ -11,12 +11,12 @@ import { ROAD_PRESETS } from '../core/roadPresets';
 import type { DesignDocument, LngLat, MapViewState, Road } from '../core/types';
 import { useAppStore, type AppState, type ToolId } from '../state/store';
 import {
-  JUNCTION_FILL, JUNCTION_ISLAND, JUNCTION_ISLAND_BRIDGE, JUNCTION_RING, JUNCTION_RING_BRIDGE, JUNCTION_SOURCE, LABEL_SOURCE, MARKING_SOURCE, NETWORK_SOURCE, SELECTION_SOURCE, OSM_LAYER_BASE_FILTERS,
+  JUNCTION_FILL, JUNCTION_ISLAND, JUNCTION_ISLAND_BRIDGE, JUNCTION_RING, JUNCTION_RING_BRIDGE, JUNCTION_SOURCE, LABEL_SOURCE, MARKING_SOURCE, BAND_SOURCE, NETWORK_SOURCE, SELECTION_SOURCE, OSM_LAYER_BASE_FILTERS,
   OSM_TILE_ROAD_LAYERS, RD_FILL_LAYERS, applyNetworkAppearance, osmLayerId, updateNetworkScale, withHiddenIdsByZoom,
 } from './layers/network';
 import { OVERLAY_HANDLE_LAYERS, OVERLAY_SOURCE, overlayLayers, updateOverlayScale } from './layers/overlay';
 import { DiffedSource } from './diffSource';
-import { junctionFeatures, labelFeatures, markingFeatures, networkFeatures, selectionFeatures } from './networkData';
+import { bandFeatures, junctionFeatures, labelFeatures, markingFeatures, networkFeatures, selectionFeatures } from './networkData';
 import { collectRefs, editedLabels, hitTestOsmRoad, zoomedEdits, type ZoomedEdits } from './osm';
 import { latitudeScaleChanged } from './scale';
 import { PLATE_IMAGE_PREFIX, addPlateImage } from './plateImages';
@@ -93,6 +93,7 @@ export class MapController {
   private labelSource!: DiffedSource;
   private junctionSource!: DiffedSource;
   private markingSource!: DiffedSource;
+  private bandSource!: DiffedSource;
 
   async init(container: HTMLElement, initialView: MapViewState = DEFAULT_VIEW): Promise<void> {
     this.scaleLatitude = initialView.center[1];
@@ -114,6 +115,7 @@ export class MapController {
     this.labelSource = new DiffedSource(this.map, LABEL_SOURCE);
     this.junctionSource = new DiffedSource(this.map, JUNCTION_SOURCE);
     this.markingSource = new DiffedSource(this.map, MARKING_SOURCE);
+    this.bandSource = new DiffedSource(this.map, BAND_SOURCE);
     // Number plates are drawn locally; supply them as soon as a layer asks.
     this.map.setMissingStyleImageResolver((id) => {
       const plate = id.startsWith(PLATE_IMAGE_PREFIX) ? (id.slice(PLATE_IMAGE_PREFIX.length) as Plate) : null;
@@ -450,6 +452,7 @@ export class MapController {
     this.setLabels(doc);
     this.junctionSource.write(junctionFeatures(doc).features);
     this.markingSource.write(markingFeatures(doc).features);
+    this.bandSource.write(bandFeatures(doc).features);
     this.signalHeads?.setDoc(doc);
     this.applyHiddenOsm();
   }
@@ -523,12 +526,12 @@ export class MapController {
   }
 
   private applyMapOptions(state: AppState): void {
-    const { basemap, showOsmRoads, osmRoadOpacity, showLabels, customRoadStyle, laneMarkings } = state.mapOptions;
+    const { basemap, showOsmRoads, osmRoadOpacity, showLabels, customRoadStyle, laneMarkings, roadBands } = state.mapOptions;
     const vis = (on: boolean) => (on ? 'visible' : 'none');
     this.map.setLayoutProperty(SATELLITE_LAYER, 'visibility', vis(basemap === 'satellite'));
     for (const id of this.composed.streetLayerIds) this.map.setLayoutProperty(id, 'visibility', vis(basemap === 'streets'));
     for (const id of this.composed.labelLayerIds) this.map.setLayoutProperty(id, 'visibility', vis(showLabels));
-    applyNetworkAppearance(this.map, { basemap, showOsmRoads, osmOpacity: osmRoadOpacity, customStyle: customRoadStyle, laneMarkings: laneMarkings !== false });
+    applyNetworkAppearance(this.map, { basemap, showOsmRoads, osmOpacity: osmRoadOpacity, customStyle: customRoadStyle, laneMarkings: laneMarkings !== false, roadBands: roadBands !== false });
   }
 
   /** Keep metre→pixel conversion correct for the current latitude. */

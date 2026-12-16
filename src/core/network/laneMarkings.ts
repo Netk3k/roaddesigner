@@ -59,7 +59,7 @@ export interface MarkingZones {
 
 const emptyZones = (): MarkingZones => ({ stop: [], left: [], right: [], inner: [], warn: [] });
 
-const isFast = (road: Road) => {
+export const isFast = (road: Road) => {
   const p = road.properties;
   return (p.speedUnit === 'km/h' ? p.speedLimit / 1.609 : p.speedLimit) > 40;
 };
@@ -178,7 +178,7 @@ function mergeZones(roads: Road[], junctions: DesignDocument['junctions'], out: 
 
 // ---- interval helpers -----------------------------------------------------------------------------
 
-function minus(base: Interval[], cut: Interval[]): Interval[] {
+export function minus(base: Interval[], cut: Interval[]): Interval[] {
   let out = base;
   for (const [c0, c1] of cut) {
     const next: Interval[] = [];
@@ -192,7 +192,7 @@ function minus(base: Interval[], cut: Interval[]): Interval[] {
   return out.filter(([a, b]) => b - a > 0.05);
 }
 
-function within(base: Interval[], keep: Interval[]): Interval[] {
+export function within(base: Interval[], keep: Interval[]): Interval[] {
   const out: Interval[] = [];
   for (const [a, b] of base) for (const [k0, k1] of keep) {
     const lo = Math.max(a, k0), hi = Math.min(b, k1);
@@ -202,6 +202,48 @@ function within(base: Interval[], keep: Interval[]): Interval[] {
 }
 
 // ---- markings of one road ---------------------------------------------------------------------------
+
+/** A road's cross-section: carriageways, lanes and the paved strips beside them. */
+export interface CrossSection {
+  /** Width of one carriageway (or of the road), metres. */
+  W0: number;
+  /** Running lanes per carriageway, and their width. */
+  n: number;
+  lw: number;
+  /** Paved width beside the running lanes on the nearside (hard shoulder or strip) and the offside. */
+  nearStrip: number;
+  offStrip: number;
+  /** 1 and -1 for the carriageways of a dual road (left / right of the drawing direction), 0 for a single one. */
+  carriageways: number[];
+  prof: (s: number) => ReturnType<typeof profileAt>;
+  /**
+   * Signed offset from the centreline (+ left of the drawing direction) of a
+   * point `x` metres across carriageway `cw` from its nearside edge, at a
+   * distance along (tapers narrow the whole cross-section).
+   */
+  at: (cw: number, x: number) => (s: number) => number;
+}
+
+export function crossSection(road: Road, tapers: RoadTapers | undefined): CrossSection {
+  const p = road.properties;
+  const L = roadGeometry(road).length;
+  const W0 = carriagewayWidth(p);
+  const n = Math.max(1, Math.round(p.dual ? p.lanes / 2 : p.lanes));
+  const lw = Math.min(p.laneWidth, W0 / n);
+  const extra = Math.max(0, W0 - n * lw);
+  // Dual carriageways and one-way roads (slip roads): a hard shoulder (or wider strip) on the
+  // nearside, a narrow strip on the offside; two-way roads the same strip each side.
+  const nearStrip = p.dual || p.oneway ? (extra >= 3 ? extra - 0.7 : extra / 2) : extra / 2;
+  const prof = (s: number) => profileAt(road, s, L, tapers);
+  const at = (cw: number, x: number) => (s: number) => {
+    const pr = prof(s);
+    const k = pr.width / W0;
+    const centre = cw === 0 ? 0 : cw * pr.offset;
+    const fromCentre = (W0 / 2 - x) * k;
+    return cw === -1 ? centre - fromCentre : centre + fromCentre;
+  };
+  return { W0, n, lw, nearStrip, offStrip: extra - nearStrip, carriageways: p.dual ? [1, -1] : [0], prof, at };
+}
 
 interface Track {
   kind: 'edge' | 'lane' | 'centre';
@@ -223,29 +265,16 @@ export function roadMarkings(road: Road, tapers: RoadTapers | undefined, zones: 
   if (L < 2) return [];
   const fast = isFast(road);
   const speed = fast ? 'fast' : 'slow';
-  const W0 = carriagewayWidth(p);
-  const n = Math.max(1, Math.round(p.dual ? p.lanes / 2 : p.lanes));
-  const lw = Math.min(p.laneWidth, W0 / n);
-  const extra = Math.max(0, W0 - n * lw);
-  // Dual carriageways: a hard shoulder (or wider strip) on the nearside, a narrow strip by the reserve.
-  const nearStrip = p.dual ? (extra >= 3 ? extra - 0.7 : extra / 2) : extra / 2;
+  const cs = crossSection(road, tapers);
+  const { n, lw, nearStrip } = cs;
   const twoWay = !p.dual && !p.oneway && !p.ramp;
   const edged = EDGED.has(p.roadClass) || p.ramp;
   const edgeW = p.roadClass === 'motorway' ? MARKING_SPEC.edge.motorway.width : MARKING_SPEC.edge[speed].width;
+  const prof = cs.prof;
 
-  // Cross-section at a distance along (tapers narrow it towards the road it blends into).
-  const prof = (s: number) => profileAt(road, s, L, tapers);
   const tracks: Track[] = [];
-  const carriagewaysAt = p.dual ? [1, -1] : [0];
-  for (const cw of carriagewaysAt) {
-    // x: distance across the carriageway from its nearside edge, in its own direction of travel.
-    const at = (x: number) => (s: number) => {
-      const pr = prof(s);
-      const k = pr.width / W0;
-      const centre = cw === 0 ? 0 : cw * pr.offset;
-      const fromCentre = (W0 / 2 - x) * k;
-      return cw === -1 ? centre - fromCentre : centre + fromCentre;
-    };
+  for (const cw of cs.carriageways) {
+    const at = (x: number) => cs.at(cw, x);
     if (edged) {
       tracks.push({ kind: 'edge', side: cw === -1 ? 'right' : 'left', offsetAt: at(nearStrip + edgeW / 2) });
       tracks.push({ kind: 'edge', side: cw === 0 ? 'right' : 'inner', offsetAt: at(nearStrip + n * lw - edgeW / 2) });

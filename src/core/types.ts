@@ -50,6 +50,8 @@ export interface RoadProperties {
   shoulderWidth: number;
   /** Central reserve width between the carriageways of a dual road, metres. */
   medianWidth: number;
+  /** Surface of the central reserve; unset = grass when it is 2.5 m or wider, else paved. */
+  reserveSurface?: 'grass' | 'paved';
   /** Overall road width, metres. Derived unless widthMode is 'manual'. */
   width: number;
   widthMode: 'auto' | 'manual';

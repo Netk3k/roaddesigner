@@ -57,6 +57,10 @@ export function MapOptionsMenu() {
             <input type="checkbox" checked={opts.laneMarkings !== false} data-testid="toggle-lane-markings" onChange={(e) => set({ laneMarkings: e.target.checked })} />
             Lane markings (zoom in)
           </label>
+          <label className="check" title="Grass verges, hard shoulders and strips, and central reserves with their barrier on designed roads, from zoom 17">
+            <input type="checkbox" checked={opts.roadBands !== false} data-testid="toggle-road-bands" onChange={(e) => set({ roadBands: e.target.checked })} />
+            Verges, shoulders &amp; reserves (zoom in)
+          </label>
           <label className="slider" aria-disabled={opts.basemap !== 'satellite'}>
             <span>OSM road overlay on satellite</span>
             <input

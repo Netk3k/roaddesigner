@@ -127,6 +127,37 @@ zones) for the `rd-markings` source, drawn by `rd-markings-ground` (under the
 roundabout rings) and `rd-markings-bridge`, true to scale from zoom 16.5.
 Tunnels have none. Line colour is white, or grey on roads drawn near-white.
 
+`crossSection` (same file) is the one description of a road's cross-section
+that markings and bands share: carriageways, lanes, and the paved strips
+beside them (on dual carriageways and one-way roads a hard shoulder or wider
+strip on the nearside and a narrow strip on the offside; on two-way roads the
+same each side), all scaled through tapers.
+
+### Carriageway bands (Phase 5)
+
+`core/network/roadBands.ts` turns the cross-section into true-scale polygons
+(`ribbon`: the centreline offset to two signed distances that may vary along
+it, joined into a ring): hard shoulders and hard strips (`BAND_SPEC.shoulderFrom`
+decides which), the central reserve between the carriageways' inner edges
+(it narrows to nothing through a dual-to-single taper), a barrier line down
+the reserve (motorways and roads over 40 mph, trimmed where the reserve is
+under 1 m) and grass verges outside each carriageway (widths by class in
+`BAND_SPEC`). It reuses `markingZones`: shoulders stop inside junctions and
+where the road runs onto another, and are cut across side roads' mouths;
+the reserve and barrier open where a road crosses. Verges are not cut at
+all: they are drawn under every road surface, so other roads and junctions
+cover them where they meet. Tunnels have no bands; bridges keep the
+carriageway bands and a paved reserve, but no verges. The reserve surface is
+`RoadProperties.reserveSurface` (optional; unset means grass from 2.5 m).
+
+`networkData.bandFeatures` groups each road's bands into one multi-polygon per
+level, band and surface plus its barrier lines (cached per road, tapers and
+zones) for the `rd-bands` source. Layers: `rd-bands-{level}-under` (verges and
+reserve, below every road casing at that level) and `-barrier`, and
+`rd-bands-{level}-over` (shoulders and strips: a light dark tint over the road
+surface, under the markings), from zoom 16.5 like the markings. Colours
+change with the satellite basemap.
+
 ### Junctions
 
 A junction is a point plus settings. Its arms are found from the designed

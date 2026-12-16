@@ -46,6 +46,8 @@ export interface MapOptions {
   customRoadStyle: 'map' | 'design';
   /** UK lane markings on designed roads when zoomed right in. */
   laneMarkings: boolean;
+  /** Verges, hard shoulders and central reserves of designed roads when zoomed right in. */
+  roadBands: boolean;
 }
 
 /** Live traffic simulation controls. Runtime-only: never saved with a project. */
@@ -239,7 +241,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       roundaboutRadius: 25, roundaboutIsland: 16, roundaboutOverhead: false,
     },
     draft: null,
-    mapOptions: { basemap: 'streets', showOsmRoads: true, osmRoadOpacity: 0.35, showLabels: true, customRoadStyle: 'map', laneMarkings: true },
+    mapOptions: { basemap: 'streets', showOsmRoads: true, osmRoadOpacity: 0.35, showLabels: true, customRoadStyle: 'map', laneMarkings: true, roadBands: true },
     cursor: null,
     view: null,
     notice: null,

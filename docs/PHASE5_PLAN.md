@@ -28,9 +28,26 @@ so they can be checked and adjusted in one place.
    The mark / gap lengths could not be checked against the published manual
    from here (its host is outside this environment's network); they follow
    common UK practice and live in `MARKING_SPEC`.
-2. **Carriageway bands.** Hard shoulder, hard strips, central reserve (grass
-   or paved with a barrier line) and verges drawn as separate bands from zoom
-   17, so a motorway reads as hard shoulder / running lanes / reserve.
+2. **Carriageway bands.** *(done)* Hard shoulder, hard strips, central reserve
+   (grass or paved with a barrier line) and verges drawn as separate bands from
+   zoom 17, so a motorway reads as verge / hard shoulder / running lanes /
+   reserve. Built as true-scale polygons from the same cross-section as the
+   markings (`core/network/roadBands.ts`, widths in `BAND_SPEC`):
+   - Shoulders and strips are a light tint over the road surface, beside the
+     edge lines. A strip 2.5 m or wider counts as a hard shoulder. Dual
+     carriageways and one-way roads (slip roads) have the wider strip on the
+     nearside and a 0.7 m strip on the offside (this also moved a slip road's
+     edge lines to match).
+   - The central reserve is grass when 2.5 m or wider, paved when narrower;
+     a new optional road property, **Reserve surface** (Auto / Grass /
+     Paved), overrides it. Motorways and roads over 40 mph get a barrier down
+     the middle. The reserve opens where a road crosses at a junction and
+     narrows away where a dual becomes single.
+   - Verges by class (motorway 3 m … country road 1 m, slip roads at most
+     2 m, service roads none), drawn under every road so other roads and
+     junctions cover them where they meet.
+   - Bridges carry the shoulders and a paved reserve but no verges; tunnels
+     have none. Their own toggle in the layers menu.
 3. **Per-carriageway lane configuration.** Lanes per carriageway and lane
    changes along a road: lane drops and gains at a distance along it (for
    example a climbing lane, or a lane dropped at a junction), each with a

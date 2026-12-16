@@ -1,6 +1,6 @@
 import type { LayerSpecification, StyleSpecification } from 'maplibre-gl';
 import { OSM_VECTOR_STYLE_URL, SATELLITE_PROVIDER } from '../config/mapProviders';
-import { JUNCTION_SOURCE, LABEL_SOURCE, MARKING_SOURCE, NETWORK_SOURCE, SELECTION_SOURCE, roadStackLayers, visibleAtZoom, atDataZoom } from './layers/network';
+import { BAND_SOURCE, JUNCTION_SOURCE, LABEL_SOURCE, MARKING_SOURCE, NETWORK_SOURCE, SELECTION_SOURCE, roadStackLayers, visibleAtZoom, atDataZoom } from './layers/network';
 import { PLATE_ICON, PLATE_TEXT_COLOUR } from './plateImages';
 
 /** Base-map layer drawing road-number shields outside the US. */
@@ -134,6 +134,7 @@ export async function composeStyle(latitude: number): Promise<ComposedStyle> {
       [JUNCTION_SOURCE]: { type: 'geojson', data: emptyFC(), tolerance: 0.1 },
       // (Fine detail: kept exact down to centimetres when zoomed right in.)
       [MARKING_SOURCE]: { type: 'geojson', data: emptyFC(), tolerance: 0.05, maxzoom: 20 },
+      [BAND_SOURCE]: { type: 'geojson', data: emptyFC(), tolerance: 0.05, maxzoom: 20 },
       [LABEL_SOURCE]: { type: 'geojson', data: emptyFC() },
     },
     layers,
