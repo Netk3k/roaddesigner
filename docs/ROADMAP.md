@@ -97,7 +97,9 @@ state of every system after Phase 4, see [SYSTEMS_OVERVIEW.md](SYSTEMS_OVERVIEW.
       road with tapers, drawn and driven; smoother tapers into roads with
       fewer lanes; joining roads drawn beneath the road they join; lane
       markings on real roads; roundabout ring class and open middle
-- Junction and merge markings (hatching, chevrons, ghost islands, arrows)
+- [x] Junction and merge markings: paved gores with chevrons or hatching where
+      roads join and leave, lane arrows on multi-lane approaches, ghost
+      islands with right-turn lanes (drawn and driven)
 - Polygon (footprint) generation for each road for accurate GIS export
 
 ## Phase 6 – Interchanges & network

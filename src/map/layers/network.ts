@@ -25,6 +25,9 @@ export const LABEL_SOURCE = 'rd-labels';
 export const MARKING_SOURCE = 'rd-markings';
 export const markingLayerId = (level: 'ground' | 'bridge') => `rd-markings-${level}`;
 export const MARKING_LAYERS = [markingLayerId('ground'), markingLayerId('bridge')];
+/** Painted shapes of designed roads (lane arrows). */
+export const markingAreaLayerId = (level: 'ground' | 'bridge') => `rd-marking-areas-${level}`;
+export const MARKING_AREA_LAYERS = [markingAreaLayerId('ground'), markingAreaLayerId('bridge')];
 /** Carriageway bands of designed roads (Phase 5): shoulders and strips, central reserve and barrier. */
 export const BAND_SOURCE = 'rd-bands';
 /** Under the road surfaces: the central reserve; its barrier; over the surface: shoulders and strips. */
@@ -94,6 +97,8 @@ export const RD_TAPER_CASING = 'rd-taper-casing';
 export const RD_TAPER_FILL = 'rd-taper-fill';
 /** The end of a road where it runs onto another road: drawn beneath the roads, so it stops at that road's edge. */
 export const RD_UNDER_FILL = 'rd-under-fill';
+export const RD_GORE_FILL = 'rd-gore-fill';
+export const RD_GORE_NOSE = 'rd-gore-nose';
 /** Every layer drawn from the map data's roads (hidden ways are filtered out of each). */
 export const OSM_TILE_ROAD_LAYERS = [...LEVELS.flatMap((l) => [osmLayerId(l, 'casing'), osmLayerId(l, 'fill')]), ...OSM_MARKING_LAYERS];
 export const RD_FILL_LAYERS = [...LEVELS.map((l) => rdLayerId(l, 'fill')), RD_TAPER_FILL, RD_UNDER_FILL];
@@ -156,12 +161,24 @@ const markingWidth = (latitude: number) => metricLineWidth(['get', 'width'], lat
 function markingLayer(level: 'ground' | 'bridge', latitude: number): LayerSpecification {
   return {
     id: markingLayerId(level), type: 'line', source: MARKING_SOURCE, minzoom: MARKING_MIN_ZOOM,
-    filter: ['==', ['get', 'level'], level],
+    filter: ['all', ['==', ['get', 'level'], level], ['!', ['has', 'area']]],
     layout: { 'line-cap': 'butt', 'line-join': 'round' },
     paint: {
       'line-color': ['get', 'mapInk'],
       'line-opacity': ['interpolate', ['linear'], ['zoom'], MARKING_MIN_ZOOM, 0, 17.3, 0.95],
       'line-width': markingWidth(latitude),
+    },
+  };
+}
+
+function markingAreaLayer(level: 'ground' | 'bridge'): LayerSpecification {
+  return {
+    id: markingAreaLayerId(level), type: 'fill', source: MARKING_SOURCE, minzoom: MARKING_MIN_ZOOM,
+    filter: ['all', ['==', ['get', 'level'], level], ['has', 'area']],
+    paint: {
+      'fill-color': ['get', 'mapInk'],
+      'fill-opacity': ['interpolate', ['linear'], ['zoom'], MARKING_MIN_ZOOM, 0, 17.3, 0.95],
+      'fill-antialias': true,
     },
   };
 }
@@ -209,7 +226,7 @@ export function roadStackLayers(latitude: number): LayerSpecification[] {
     const casingPx = level === 'bridge' ? BRIDGE_CASING_PX : CASING_PX;
     const casingColour = level === 'bridge' ? BRIDGE_CASING_COLOURS : ROAD_CASING_COLOURS;
     const dash = level === 'tunnel' ? { 'line-dasharray': [3, 2] } : {};
-    const rdBase: ExpressionSpecification = ['all', ['==', ['geometry-type'], 'LineString'], brunnelIs(level), visibleAtZoom, atDataZoom];
+    const rdBase: ExpressionSpecification = ['all', ['==', ['geometry-type'], 'LineString'], ['!', ['has', 'goreNose']], brunnelIs(level), visibleAtZoom, atDataZoom];
     const over: ExpressionSpecification = ['!', ['has', 'under']];
     const rdFilter: ExpressionSpecification = level === 'ground' ? ['all', rdBase, ['!', ['has', 'taper']], over] : rdBase;
     const taperFilter: ExpressionSpecification = ['all', rdBase, ['has', 'taper'], over];
@@ -264,8 +281,16 @@ export function roadStackLayers(latitude: number): LayerSpecification[] {
       ...(level === 'ground' ? [{
         id: RD_TAPER_FILL, type: 'line', source: NETWORK_SOURCE, filter: taperFilter, layout: taperLayout,
         paint: { 'line-color': RD_MAP_FILL, 'line-width': rdW },
+      } satisfies LayerSpecification, {
+        // Paved gores between slip roads and the roads they join (over both roads' casings).
+        id: RD_GORE_FILL, type: 'fill', source: NETWORK_SOURCE, filter: ['has', 'gore'], minzoom: 14,
+        paint: { 'fill-color': ROAD_FILL_COLOURS, 'fill-antialias': true },
+      } satisfies LayerSpecification, {
+        id: RD_GORE_NOSE, type: 'line', source: NETWORK_SOURCE, filter: ['has', 'goreNose'], minzoom: 14,
+        layout: { 'line-cap': 'round' },
+        paint: { 'line-color': ROAD_CASING_COLOURS, 'line-width': CASING_PX },
       } satisfies LayerSpecification] : []),
-      ...(level === 'tunnel' ? [] : [bandLayers(level, 'over', latitude), markingLayer(level, latitude)]),
+      ...(level === 'tunnel' ? [] : [bandLayers(level, 'over', latitude), markingLayer(level, latitude), markingAreaLayer(level)]),
     );
     if (level === 'ground') {
       out.push(
@@ -398,6 +423,10 @@ export function applyNetworkAppearance(map: MlMap, a: NetworkAppearance): void {
     map.setLayoutProperty(id, 'visibility', a.laneMarkings ? 'visible' : 'none');
     map.setPaintProperty(id, 'line-color', ['get', design ? 'designInk' : 'mapInk']);
   }
+  for (const id of MARKING_AREA_LAYERS) {
+    map.setLayoutProperty(id, 'visibility', a.laneMarkings ? 'visible' : 'none');
+    map.setPaintProperty(id, 'fill-color', ['get', design ? 'designInk' : 'mapInk']);
+  }
   const bc = sat ? BAND_COLOURS.satellite : BAND_COLOURS.map;
   for (const id of BAND_LAYERS) map.setLayoutProperty(id, 'visibility', a.roadBands ? 'visible' : 'none');
   for (const l of ['ground', 'bridge'] as const) {
@@ -407,7 +436,8 @@ export function applyNetworkAppearance(map: MlMap, a: NetworkAppearance): void {
   }
   for (const id of [RD_TAPER_FILL, RD_UNDER_FILL]) map.setPaintProperty(id, 'line-color', fill);
   map.setPaintProperty(RD_TAPER_CASING, 'line-color', sat ? '#101418' : RD_MAP_CASING);
-  for (const id of [JUNCTION_FILL, JUNCTION_RING]) map.setPaintProperty(id, 'fill-color', design ? ['get', 'colour'] : ROAD_FILL_COLOURS);
+  map.setPaintProperty(RD_GORE_NOSE, 'line-color', sat ? '#101418' : ROAD_CASING_COLOURS);
+  for (const id of [JUNCTION_FILL, JUNCTION_RING, RD_GORE_FILL]) map.setPaintProperty(id, 'fill-color', design ? ['get', 'colour'] : ROAD_FILL_COLOURS);
   map.setPaintProperty(JUNCTION_MEDIAN_GAP, 'line-color', design ? ['get', 'colour'] : ROAD_FILL_COLOURS);
   map.setPaintProperty(JUNCTION_ISLAND, 'fill-color', ['case', ['get', 'painted'], '#ffffff', sat ? '#5d7a45' : '#d8e8c8']);
 }

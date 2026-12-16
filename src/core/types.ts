@@ -156,6 +156,12 @@ export interface Junction {
    * junctions only. Absent: every movement allowed.
    */
   bannedTurns?: string[];
+  /**
+   * Priority junctions: the main road (a single two-way carriageway through
+   * it) widens into a ghost island, a hatched island in the middle with a
+   * right-turn lane for each direction that can turn right here.
+   */
+  ghostIsland?: boolean;
   /** Traffic-light timings (signal junctions). Absent: the defaults (`DEFAULT_SIGNALS`). */
   signals?: SignalTimings;
   /**

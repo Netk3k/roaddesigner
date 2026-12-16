@@ -153,11 +153,47 @@ export const hasLaneChanges = (road: Road, tapers?: RoadTapers) => {
   return l.fwd.zones.length > 0 || (l.back?.zones.length ?? 0) > 0;
 };
 
-/** All taper zones along the road (either direction), as [from, to]. */
+/** All stretches where the road's width changes (lane tapers either way, ghost islands), as [from, to]. */
 export const laneZoneSpans = (road: Road, tapers?: RoadTapers): [number, number][] => {
   const l = laneLayout(road, tapers);
-  return [...l.fwd.zones, ...(l.back?.zones ?? [])].map((z) => [z.from, z.to]);
+  return [...l.fwd.zones, ...(l.back?.zones ?? [])].map((z): [number, number] => [z.from, z.to])
+    .concat((tapers?.ghosts ?? []).map(ghostSpan));
 };
+
+/**
+ * A ghost island where a two-way road passes a priority junction: the road
+ * widens by a lane in the middle (both sides move out by half a lane), over a
+ * hatched taper, a right-turn lane for each direction that has a right turn
+ * (`fwd`: the drawing direction), and the junction's mouth. Distances along
+ * the road (m): the junction, half its mouth, each turn lane, each taper.
+ */
+export interface Ghost {
+  at: number;
+  mouth: number;
+  turn: number;
+  taper: number;
+  fwd: boolean;
+  back: boolean;
+}
+
+export const ghostSpan = (gh: Ghost): [number, number] => [gh.at - gh.mouth - gh.turn - gh.taper, gh.at + gh.mouth + gh.turn + gh.taper];
+
+/** How much of a ghost island's width there is at `s` (0–1, smooth over the tapers). */
+export function ghostFraction(gh: Ghost, s: number): number {
+  const d = Math.abs(s - gh.at) - gh.mouth - gh.turn;
+  if (d <= 0) return 1;
+  if (d >= gh.taper) return 0;
+  return smooth(1 - d / gh.taper);
+}
+
+/** Width the ghost islands add to the middle of a road at `s` (m). */
+export function ghostWidth(road: Road, tapers: RoadTapers | undefined, s: number): number {
+  const gs = tapers?.ghosts;
+  if (!gs?.length) return 0;
+  let f = 0;
+  for (const gh of gs) f = Math.max(f, ghostFraction(gh, s));
+  return f * laneUnit(road.properties);
+}
 
 /** A carriageway as drawn: signed offset of its centre from the centreline (+ left of the drawing direction) and width. */
 export interface Carriageway {
@@ -180,7 +216,7 @@ export function ownCarriageways(road: Road, s: number, tapers?: RoadTapers): Car
     const r = reserveWidth(p);
     return [{ offset: r / 2 + (W0 + eF) / 2, width: W0 + eF }, { offset: -(r / 2 + (W0 + eB) / 2), width: W0 + eB }];
   }
-  return [{ offset: (eF - eB) / 2, width: W0 + eF + eB }];
+  return [{ offset: (eF - eB) / 2, width: W0 + eF + eB + ghostWidth(road, tapers, s) }];
 }
 
 /** New lane change with sensible defaults, half-way along a road. */

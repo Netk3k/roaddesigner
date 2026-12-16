@@ -33,6 +33,9 @@ export interface RoadSpec {
   reserve: number;
   /** Speed limit, m/s. */
   speed: number;
+  /** A ghost island's right-turn lane (the offside lane) for traffic along the line's direction, or against it. */
+  pocketF?: boolean;
+  pocketB?: boolean;
 }
 
 /** A road line before noding: a centreline and its attributes. */
@@ -88,6 +91,8 @@ export interface SimLink {
   spec: RoadSpec;
   /** Part of a designed roundabout's circulating carriageway. */
   ring?: boolean;
+  /** Its offside lane is a right-turn lane (a ghost island): traffic carrying on keeps to the others. */
+  pocket?: boolean;
   /** Connector paths leaving this link at its end node. */
   paths: number[];
   /** At a priority node: this approach gives way. */

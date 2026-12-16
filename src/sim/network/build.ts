@@ -5,7 +5,7 @@ import {
 import { isOverhead, isRoundabout, joinReach, junctionArms, type JunctionArm } from '../../core/network/junctionGeometry';
 import { roadGeometry } from '../../core/network/roadGeometry';
 import { profileAt, roadTapers, type RoadTapers } from '../../core/network/roadBlend';
-import { baseLanes, laneLayout } from '../../core/network/laneLayout';
+import { baseLanes, ghostFraction, ghostSpan, laneLayout } from '../../core/network/laneLayout';
 import { carriagewayWidth, reserveWidth } from '../../core/roadPresets';
 import { DEFAULT_GREEN, turnKey, type DesignDocument, type Junction, type LaneChange, type LngLat, type Road } from '../../core/types';
 import { carriagewayOffset, carriagewayOffsetBack, designSpec, halfWidth, lanesBack, MPH, osmSpec, priorityRank, reversedSpec } from './defaults';
@@ -534,8 +534,10 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
       makeLink(i, na, nb, offsetLine(pts, along.map((a) => T.offsetAt(a, off))), ed.spec);
       makeLink(i, nb, na, offsetLine(pts, along.map((a) => -T.offsetAt(a, offB))).reverse(), ed.spec, lanesBack(ed.spec));
     } else {
-      makeLink(i, na, nb, off ? offsetLine(c, off) : c, ed.spec);
-      makeLink(i, nb, na, (offB ? offsetLine(c, -offB) : c.slice()).reverse(), ed.spec, lanesBack(ed.spec));
+      const f = makeLink(i, na, nb, off ? offsetLine(c, off) : c, ed.spec);
+      const b = makeLink(i, nb, na, (offB ? offsetLine(c, -offB) : c.slice()).reverse(), ed.spec, lanesBack(ed.spec));
+      if (ed.spec.pocketF) links[f].pocket = true;
+      if (ed.spec.pocketB) links[b].pocket = true;
     }
   });
 
@@ -640,7 +642,7 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
         const mapping = slipJoin ? joinMapping(A.lanes, B.lanes, 'left')
           : joinSide ? joinMapping(A.lanes, B.lanes, joinSide)
           : changeSide ? sidedMapping(A.lanes, B.lanes, changeSide)
-          : laneMapping(A.lanes, B.lanes, ringMove ? 'straight' : turn);
+          : laneMapping(A.lanes, B.lanes, ringMove ? 'straight' : turn, !!A.pocket);
         for (const [fromLane, toLane] of mapping) {
           const p0 = add(A.line[A.line.length - 1], scale(perp(dIn), laneOffset(A, fromLane)));
           const p1 = add(B.line[0], scale(perp(dOut), laneOffset(B, toLane)));
@@ -903,11 +905,12 @@ function edgeAxisAt(line: XY[], p: XY): XY {
 }
 
 /** Lane pairs for a movement; UK: left turns from the nearside lane, right turns from the offside lane. */
-function laneMapping(nIn: number, nOut: number, turn: Turn): [number, number][] {
+function laneMapping(nIn: number, nOut: number, turn: Turn, pocket = false): [number, number][] {
   if (turn === 'left') return [[0, 0]];
   if (turn === 'right') return [[nIn - 1, nOut - 1]];
   const out: [number, number][] = [];
-  for (let i = 0; i < nIn; i++) out.push([i, Math.min(i, nOut - 1)]);
+  // (A right-turn lane only turns right.)
+  for (let i = 0; i < (pocket ? nIn - 1 : nIn); i++) out.push([i, Math.min(i, nOut - 1)]);
   return out;
 }
 
@@ -1001,15 +1004,28 @@ function designSections(road: Road, length: number, tapers: RoadTapers | undefin
   const p = road.properties;
   const spec = designSpec(p, road.id);
   const layout = laneLayout(road, tapers);
+  // Ghost islands: the road is cut half-way along each taper (the lanes move
+  // out), where each right-turn lane opens (one more lane that way) and at the
+  // junction itself (where the turn lane ends).
+  const ghosts = !p.dual && !p.oneway ? tapers?.ghosts ?? [] : [];
+  const ghostMarks: { at: number; fwd?: LaneChange['side']; back?: LaneChange['side'] }[] = ghosts.flatMap((gh) => {
+    const [g0, g5] = ghostSpan(gh);
+    const m = gh.at - gh.mouth - gh.turn, n = gh.at + gh.mouth + gh.turn;
+    return [
+      { at: g0 + gh.taper / 2 }, gh.fwd ? { at: m, fwd: 'offside' as const } : { at: m },
+      { at: gh.at }, gh.back ? { at: n, back: 'offside' as const } : { at: n }, { at: g5 - gh.taper / 2 },
+    ];
+  });
   const marks = [
     ...layout.fwd.zones.map((z) => ({ at: (z.from + z.to) / 2, fwd: z.change.side })),
     ...(layout.back?.zones ?? []).map((z) => ({ at: (z.from + z.to) / 2, back: z.change.side })),
+    ...ghostMarks,
   ].filter((m) => m.at > 1 && m.at < length - 1).sort((a, b) => a.at - b.at);
   if (!marks.length) return [{ from: 0, to: length, spec }];
   const cuts: { at: number; fwd?: LaneChange['side']; back?: LaneChange['side'] }[] = [];
   for (const m of marks) {
     const last = cuts[cuts.length - 1];
-    if (last && m.at - last.at < 2) Object.assign(last, 'fwd' in m ? { fwd: m.fwd } : { back: m.back });
+    if (last && m.at - last.at < 2) Object.assign(last, 'fwd' in m && m.fwd ? { fwd: m.fwd } : {}, 'back' in m && m.back ? { back: m.back } : {});
     else cuts.push({ ...m });
   }
   const b0 = baseLanes(p);
@@ -1029,9 +1045,20 @@ function designSections(road: Road, length: number, tapers: RoadTapers | undefin
       sec = { ...spec, lanesPerDir: f, offF: eF / 2, width: W0 + eF };
     } else {
       // Each way's lanes either side of the crown; a lane gained widens the road on that side.
+      // A ghost island moves both ways out by half a lane, and its right-turn
+      // lane (the offside lane of that way) takes the middle.
+      const gh = ghosts.find((x) => ghostFraction(x, mid) > 0.5);
+      const gz = gh ? lw : 0;
+      const turnF = !!gh?.fwd && mid > gh.at - gh.mouth - gh.turn && mid < gh.at;
+      const turnB = !!gh?.back && mid > gh.at && mid < gh.at + gh.mouth + gh.turn;
       const crown = ((b0.back - b0.fwd) * lw) / 2;
-      const left = W0 / 2 + eF, right = W0 / 2 + eB;
-      sec = { ...spec, lanesPerDir: f, lanesBack: b, offF: (crown + left) / 2, offB: (right - crown) / 2, width: W0 + eF + eB };
+      const left = W0 / 2 + gz / 2 + eF, right = W0 / 2 + gz / 2 + eB;
+      const innerF = crown + (turnF ? -gz / 2 : gz / 2), innerB = crown + (turnB ? gz / 2 : -gz / 2);
+      sec = {
+        ...spec, lanesPerDir: f + (turnF ? 1 : 0), lanesBack: b + (turnB ? 1 : 0),
+        offF: (innerF + left) / 2, offB: (right - innerB) / 2, width: W0 + gz + eF + eB,
+        ...(turnF ? { pocketF: true } : {}), ...(turnB ? { pocketB: true } : {}),
+      };
     }
     return { from, to, spec: sec, ...(k > 0 ? { change: { fwd: cuts[k - 1].fwd, back: cuts[k - 1].back } } : {}) };
   });
@@ -1042,7 +1069,7 @@ function mergeContinuations(edges: Edge[]): Edge[] {
   const same = (a: RoadSpec, b: RoadSpec) =>
     a.source === b.source && a.roadClass === b.roadClass && a.ramp === b.ramp && a.oneway === b.oneway && a.dual === b.dual &&
     a.lanesPerDir === b.lanesPerDir && a.lanesBack === b.lanesBack && a.offF === b.offF && a.offB === b.offB &&
-    a.width === b.width && a.reserve === b.reserve && a.speed === b.speed &&
+    a.width === b.width && a.reserve === b.reserve && a.speed === b.speed && !a.pocketF === !b.pocketF && !a.pocketB === !b.pocketB &&
     (a.source === 'osm' || a.refId === b.refId);
   const list = edges.slice();
   const alive = list.map(() => true);

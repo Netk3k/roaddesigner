@@ -10,8 +10,8 @@ do next. Measurements are from this review unless marked otherwise.
 | | |
 |---|---|
 | Code | ~20,900 lines of TypeScript / TSX / CSS in 101 files (React 19, MapLibre GL 6, Zustand 5, Vite 8) |
-| Unit tests | 243, all passing (26 files, ~10 s) |
-| End-to-end checks | 205 in a real browser on real map data, all passing (Phase 2: 43, Phase 3: 44, Phase 4: 80, fixes before Phase 5: 14, Phase 5: 24) |
+| Unit tests | 252, all passing (27 files, ~10 s) |
+| End-to-end checks | 210 in a real browser on real map data, all passing (Phase 2: 43, Phase 3: 44, Phase 4: 80, fixes before Phase 5: 14, Phase 5: 29) |
 | Type check | clean |
 | Dependencies | 6 runtime; `npm audit`: 0 vulnerabilities; all within a patch release of latest |
 | Bundle | 1.5 MB app script (mostly MapLibre) + 0.5 MB MapLibre worker + 0.17 MB traffic worker |
@@ -102,8 +102,11 @@ their class. Two traffic fixes from the playtest came with it: a roundabout
 placed over a real junction no longer builds overlapping ring links (which
 let a lorry get stuck and the ring lock up), and any road drawn into a dual
 carriageway like a slip road now merges into lane 1 at speed instead of
-waiting for every lane to be empty. Junction hatching and export footprints are the remaining stages
-(see PHASE5_PLAN.md).
+waiting for every lane to be empty. Stage 4 added junction and merge
+markings: paved gores with chevrons (or hatching) where roads join and leave,
+lane arrows on multi-lane approaches, and ghost islands at priority junctions
+(the main road widens with a right-turn lane each way, which the simulation
+uses). Export footprints are the remaining stage (see PHASE5_PLAN.md).
 
 ## 5. Junctions
 

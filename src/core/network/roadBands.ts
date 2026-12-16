@@ -58,7 +58,7 @@ export const reserveSurface = (road: Road): 'grass' | 'paved' => road.properties
 export const hasReserveBarrier = (road: Road): boolean =>
   road.properties.dual && (road.properties.roadClass === 'motorway' || isFast(road));
 
-const emptyZones = (): MarkingZones => ({ stop: [], left: [], right: [], inner: [], warn: [], under: [] });
+const emptyZones = (): MarkingZones => ({ stop: [], left: [], right: [], inner: [], warn: [], under: [], gores: [], arrows: [] });
 
 /**
  * The bands of a road. `zones` (from `markingZones`) open the reserve where a

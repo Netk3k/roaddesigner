@@ -137,6 +137,29 @@ describe('traffic engine – designed roads', () => {
     expect(e.counters.arrived).toBeGreaterThan(40);
   });
 
+  it('a ghost island: the main road gets a right-turn lane each way, only right-turners use it, and nobody collides', () => {
+    const g = build(doc([
+      road('main', [[-400, 0], [400, 0]], 'a-road'),
+      road('side', [[0, -400], [0, 0]], 'country'),
+      road('north', [[0, 400], [0, 0]], 'country'),
+    ], [junction('j', 0, 0, { ghostIsland: true })]));
+    const pockets = g.links.filter((l) => l.pocket);
+    // One pocket each way, two lanes wide, into the junction.
+    expect(pockets.length).toBe(2);
+    for (const l of pockets) expect(l.lanes).toBe(2);
+    // From a pocket, the offside lane only turns right; carrying on keeps to lane 0.
+    for (const p of g.paths.filter((q) => g.links[q.from].pocket)) {
+      if (p.fromLane === 1) expect(p.turn).toBe('right');
+      if (p.turn === 'straight') expect(p.fromLane).toBe(0);
+    }
+    expect(g.paths.some((p) => g.links[p.from].pocket && p.turn === 'right' && p.fromLane === 1)).toBe(true);
+    const { e, report } = run(g, 300, 1.5);
+    expect(report.conflicts).toBe(0);
+    expect(report.overlaps + report.bad).toBe(0);
+    expect(e.counters.removedStuck).toBe(0);
+    expect(e.counters.arrived).toBeGreaterThan(40);
+  });
+
   it('traffic signals: nobody enters on red, and every approach gets through', () => {
     const g = build(doc([
       road('ew', [[-400, 0], [400, 0]], 'a-road'),

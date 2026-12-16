@@ -91,9 +91,38 @@ so they can be checked and adjusted in one place.
      road, now joins like a slip: steered beside lane 1 and merging at
      speed, instead of cutting across every lane and waiting for the whole
      carriageway to be empty.
-4. **Junction and merge markings.** Hatched areas and chevrons where slip
-   roads join and leave (diag. 1040 / 1042), ghost islands for right turns,
-   lane arrows on approaches with more than one lane.
+4. **Junction and merge markings.** *(done)*
+   - **Gores** where a road joins or leaves another without a junction (a
+     slip road merging into or diverging from a motorway). The wedge between
+     the two roads, from the tip where they touch to where they are 5 m
+     apart (the nose), is paved in the main road's colour, edged with solid
+     lines and a kerb-coloured nose (layers `rd-gore-fill`, `rd-gore-nose`).
+     It is filled with chevrons (diag. 1042) when the joining road is one-way
+     (a slip road): the chevrons point the way traffic goes, towards the tip
+     on a merge and away from it on a diverge. A two-way road gets diagonal
+     hatching (diag. 1040) instead. Spacing and widths in `MARKING_SPEC.gore`
+     (4 m / 0.4 m slow, 8 m / 0.6 m fast).
+   - **Lane arrows** (diag. 1038) on every approach to a junction with more
+     than one lane: the nearside lane gets left (with ahead where the road
+     carries on), the offside lane right (with ahead), the lanes between
+     ahead only. Only movements that exist and are not prohibited are
+     painted, the same lane rule the traffic simulation drives by. Drawn as
+     filled true-scale shapes just before the stop or give-way line and
+     repeated further back (4 m arrows at 18 m slow, 6 m at 40 m fast); left
+     out where lanes are changing.
+   - **Ghost islands** (diag. 1040 hatching with diag. 1036 warning lines): a
+     new junction option, **Ghost island**, for priority junctions on a
+     single two-way road. The main road widens by one lane in the middle over
+     a taper on each side (30 m slow / 55 m fast) and opens a right-turn lane
+     (25 m / 45 m) for each direction that can turn right; a direction with
+     no right turn gets hatching there instead. A right-turn arrow is painted
+     in each turn lane and there is no centre line across the island. The
+     traffic simulation drives it: the main road is cut at each taper and
+     where each turn lane opens, right-turners move into the turn lane and
+     wait there, and traffic going straight on keeps to its own lane past
+     them. Saved with the project; the option tells you when no road
+     qualifies (dual or one-way roads, or a T where the main road isn't the
+     through road).
 5. **Footprints for export.** A polygon per carriageway, shoulder and
    reserve of every designed road (and the junction areas), added to the
    GeoJSON export for accurate GIS work. Tests, docs and the playtest zip.

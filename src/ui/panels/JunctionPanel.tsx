@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { buildJunctionShapes, junctionArms, type JunctionArm } from '../../core/network/junctionGeometry';
+import { buildJunctionShapes, ghostRoadId, junctionArms, type JunctionArm } from '../../core/network/junctionGeometry';
 import { signalStages, turnOf, type Turn } from '../../core/network/junctionTurns';
 import { DEFAULT_GREEN, DEFAULT_SIGNALS, SIGNAL_AMBER, turnKey, type Junction, type JunctionControl, type RoadClass, type SignalTimings } from '../../core/types';
 import { ROAD_CLASS_LABELS, ROAD_CLASS_ORDER } from '../../core/roadPresets';
@@ -91,6 +91,12 @@ export function JunctionPanel({ junction: j }: { junction: Junction }) {
       {j.control === 'roundabout' && j.overhead && (
         <Check testId="junction-island-grass" checked={j.island !== 'open'} onChange={(v) => set({ island: v ? undefined : 'open' })}>
           Grass island in the middle (off: open, the road beneath shows through)
+        </Check>
+      )}
+
+      {j.control === 'priority' && (
+        <Check testId="junction-ghost-island" checked={!!j.ghostIsland} onChange={(v) => set({ ghostIsland: v || undefined })}>
+          Ghost island (main road widens with right-turn lanes){j.ghostIsland && !ghostRoadId(j, shapes.arms, roads) ? ' – needs a single two-way main road through the junction' : ''}
         </Check>
       )}
 

@@ -6,6 +6,7 @@ import {
 import type { Junction, LngLat, Road } from '../types';
 import { reserveWidth } from '../roadPresets';
 import { roadGeometry } from './roadGeometry';
+import { laneUnit } from './laneLayout';
 
 /** One road leaving the junction, in local metres around the junction centre. */
 export interface JunctionArm {
@@ -180,9 +181,34 @@ export function junctionArms(j: Junction, roads: Road[], proj = createLocalProje
       colour: '#ffffff', label: a.name || `Existing ${a.roadClass} road`, osm: true, medianWidth: 0, inbound: true, outbound: true,
     });
   }
-  return arms
+  const kept = arms
     .filter((a) => !j.excludedArms.includes(a.id))
     .sort((a, b) => angleOf(a.dir) - angleOf(b.dir));
+  // A ghost island widens the main road through the junction by a lane.
+  const ghost = ghostRoadId(j, kept, roads);
+  if (ghost) {
+    const road = roads.find((r) => r.id === ghost)!;
+    const extra = laneUnit(road.properties) / 2;
+    for (const a of kept) if (a.roadId === ghost) a.halfWidth += extra;
+  }
+  return kept;
+}
+
+/**
+ * The road a junction's ghost island is on: the main road, a single two-way
+ * carriageway that runs through the junction (both its arms), at a priority
+ * junction with a ghost island and at least one side road.
+ */
+export function ghostRoadId(j: Junction, arms: JunctionArm[], roads: Road[]): string | null {
+  if (!j.ghostIsland || j.control !== 'priority' || arms.length < 3) return null;
+  const top = Math.max(...arms.map((a) => classRank(a.roadClass)));
+  for (const a of arms) {
+    if (!a.roadId || !a.id.endsWith(':f') || classRank(a.roadClass) < top) continue;
+    if (!arms.some((b) => b.id === `${a.roadId}:b`)) continue;
+    const road = roads.find((r) => r.id === a.roadId);
+    if (road && !road.properties.dual && !road.properties.oneway) return road.id;
+  }
+  return null;
 }
 
 const TWO_PI = Math.PI * 2;

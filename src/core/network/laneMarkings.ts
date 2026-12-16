@@ -1,8 +1,9 @@
 import {
-  cross, cumulative, densify, mergeIntervals, nearestOnLine, offsetLineIdx, pointAt, slice, type Interval, type XY,
+  add, cross, cumulative, densify, dist, dot, mergeIntervals, nearestOnLine, norm, offsetLineIdx, pointAt, scale, slice, sub,
+  type Interval, type XY,
 } from '../geometry/polyline';
 import { carriagewayWidth, reserveWidth } from '../roadPresets';
-import { baseLanes, laneLayout, lanesAcross, laneZoneSpans, type DirLanes } from './laneLayout';
+import { baseLanes, ghostSpan, ghostWidth, laneLayout, lanesAcross, laneZoneSpans, type DirLanes, type Ghost } from './laneLayout';
 import type { DesignDocument, Road, StructureSpan } from '../types';
 import { classRank, isRoundabout, junctionShapesLngLat, roadsNear, stopLineDistance } from './junctionGeometry';
 import { profileAt, type RoadTapers } from './roadBlend';
@@ -34,13 +35,38 @@ export const MARKING_SPEC = {
   laneDrop: { slow: { mark: 2, gap: 2, width: 0.2 }, fast: { mark: 2, gap: 2, width: 0.3 }, lead: { slow: 40, fast: 100 } },
   /** Length of warning line before a junction (m). */
   warnLength: { slow: 30, fast: 50 },
+  /**
+   * Where a road joins or leaves another (a slip road): the paved gore between
+   * them, from where they touch out to `maxGap` metres apart (at most
+   * `maxLength` long), bounded by solid lines and filled with chevrons
+   * (diag. 1042, one-way slips: the point towards the traffic's direction) or
+   * hatching (diag. 1040, stripes at 45°). Spacing along the gore and bar width (m).
+   */
+  gore: {
+    maxGap: 5, maxLength: 200, minGap: 1,
+    boundary: { slow: 0.15, fast: 0.2 },
+    chevron: { slow: { spacing: 4, width: 0.4 }, fast: { spacing: 8, width: 0.6 } },
+    hatch: { slow: { spacing: 3, width: 0.2 }, fast: { spacing: 5, width: 0.3 } },
+  },
+  /**
+   * Lane arrows (diag. 1038 ahead, 1039 turn, combined 1037-style) in each
+   * lane of an approach with two or more lanes: length, shaft and head (m),
+   * how far before the stop or give-way line the first one's point is, and
+   * the distances back to the repeats.
+   */
+  arrow: {
+    slow: { length: 4, shaft: 0.2, headWidth: 0.9, headLength: 1, before: 2, repeats: [0, 18] },
+    fast: { length: 6, shaft: 0.3, headWidth: 1.2, headLength: 1.4, before: 4, repeats: [0, 40] },
+  },
 } as const;
 
-export type MarkingKind = 'edge' | 'lane' | 'centre' | 'warning' | 'mouth' | 'laneDrop';
+export type MarkingKind = 'edge' | 'lane' | 'centre' | 'warning' | 'mouth' | 'laneDrop' | 'gore' | 'chevron' | 'hatch' | 'arrow';
 
 export interface MarkingLine {
-  /** Local metres (the road's own projection). */
+  /** Local metres (the road's own projection). A closed ring when `area` is set. */
   xy: XY[];
+  /** A painted shape (a lane arrow), filled, not a line. */
+  area?: boolean;
   kind: MarkingKind;
   /** Line width, metres. */
   width: number;
@@ -63,9 +89,42 @@ export interface MarkingZones {
   warn: Interval[];
   /** The road's end where it runs onto another road's surface: drawn beneath that road, so it stops at its edge. */
   under: Interval[];
+  /** Gores where this road joins or leaves another one (see `Gore`). */
+  gores: Gore[];
+  /** Approaches to a junction, for lane arrows (see `ArrowSite`). */
+  arrows: ArrowSite[];
 }
 
-const emptyZones = (): MarkingZones => ({ stop: [], left: [], right: [], inner: [], warn: [], under: [] });
+/** An approach to a junction along a road: where its lane arrows point to, and the ways on. */
+export interface ArrowSite {
+  /** Traffic's direction along the road (drawing direction or against it). */
+  dir: 'forward' | 'backward';
+  /** Distance along the road of the stop or give-way line (or the junction's mouth). */
+  line: number;
+  left: boolean;
+  ahead: boolean;
+  right: boolean;
+}
+
+/**
+ * The paved area between a road and the road it joins (or leaves) without a
+ * junction, a slip road's nose: the two roads' facing edges, in this road's
+ * local metres, from the tip (where they touch) to the wide end, a point a
+ * metre or so apart along this road.
+ */
+export interface Gore {
+  a: XY[];
+  b: XY[];
+  /** Traffic heads for the tip (joining) or away from it (leaving). */
+  joining: boolean;
+  /** Chevrons (a one-way slip) or hatching. */
+  chevrons: boolean;
+  /** The road it joins, for the paving's colour (this road's own when it joins a real road). */
+  roadClass: string;
+  colour: string;
+}
+
+const emptyZones = (): MarkingZones => ({ stop: [], left: [], right: [], inner: [], warn: [], under: [], gores: [], arrows: [] });
 
 export const isFast = (road: Road) => {
   const p = road.properties;
@@ -102,6 +161,26 @@ export function markingZones(doc: Pick<DesignDocument, 'roads' | 'junctions'>): 
       const warnLen = MARKING_SPEC.warnLength[isFast(road) ? 'fast' : 'slow'];
       const span = (arm: (typeof own)[number], from: number, to: number): Interval =>
         arm.id.endsWith(':f') ? [c + from, c + to] : [c - to, c - from];
+      // Lane arrows on each approach: the ways on from it (less any banned turn).
+      const banned = new Set(j.bannedTurns ?? []);
+      for (const a of own) {
+        if (!a.inbound) continue;
+        const t: XY = [-a.dir[0], -a.dir[1]];
+        const d = j.control === 'roundabout' ? j.roundaboutRadius + 0.5 : stopLineDistance(a, arms);
+        const site: ArrowSite = {
+          dir: a.id.endsWith(':f') ? 'backward' : 'forward',
+          line: a.id.endsWith(':f') ? c + d : c - d, left: false, ahead: false, right: false,
+        };
+        for (const o of arms) {
+          if (o === a || !o.outbound || banned.has(`${a.id}>${o.id}`)) continue;
+          const ang = Math.atan2(cross(t, o.dir), dot(t, o.dir));
+          if (Math.abs(ang) > (160 * Math.PI) / 180) continue;
+          if (Math.abs(ang) < (35 * Math.PI) / 180) site.ahead = true;
+          else if (ang > 0) site.left = true;
+          else site.right = true;
+        }
+        if (site.left || site.ahead || site.right) z.arrows.push(site);
+      }
       if (j.control === 'roundabout') {
         // The ring is drawn over the roads that run into it: markings end at its give-way line.
         const R = j.roundaboutRadius + 0.5;
@@ -193,10 +272,91 @@ function mergeZones(roads: Road[], junctions: DesignDocument['junctions'], out: 
         const span: Interval = atEnd ? [s0, ga.length] : [0, s0];
         zonesOf(a.id).stop.push(span);
         zonesOf(a.id).under.push(span);
+        const other = b.id ? roads.find((r) => r.id === b.id) : undefined;
+        const gore = goreBetween(a, ga, atEnd, s0, b, halfA);
+        if (gore) zonesOf(a.id).gores.push({ ...gore, roadClass: (other ?? a).properties.roadClass, colour: (other ?? a).properties.colour });
         if (b.id && t1 - t0 > 0.5 && side !== 0) zonesOf(b.id)[side > 0 ? 'left' : 'right'].push([t0, t1]);
       }
     }
   }
+}
+
+/**
+ * The gore between road `a` and the road it runs onto (`b`, in a's frame):
+ * walking away from where they touch (`s0`) while they are less than the
+ * gore's width apart. Null where they part at once or never part far enough
+ * to leave room for one (or `a` is on a bridge or in a tunnel there).
+ */
+function goreBetween(
+  a: Road, ga: ReturnType<typeof roadGeometry>, atEnd: boolean, s0: number,
+  b: { id: string | null; xy: XY[]; cum: number[]; length: number; half: number }, halfA: number,
+): Omit<Gore, 'roadClass' | 'colour'> | null {
+  if (a.properties.dual) return null;
+  if (a.structures.some((st) => s0 >= st.from - 1 && s0 <= st.to + 1)) return null;
+  const G = MARKING_SPEC.gore;
+  const A: XY[] = [], B: XY[] = [];
+  let first: XY | null = null, widest = 0;
+  for (let k = 0; k <= G.maxLength; k++) {
+    const s = atEnd ? s0 - k : s0 + k;
+    if (s < 0 || s > ga.length) break;
+    const p = pointAt(ga.xy, s, ga.cum).point;
+    const n = nearestOnLine(b.xy, p, b.cum);
+    if (b.id && (n.along < 0.5 || n.along > b.length - 0.5)) break;
+    if (n.offset < 0.01) continue;
+    const u = norm(sub(p, n.point));
+    if (first && dot(u, first) < 0.5) break; // (it has crossed over)
+    const gap = n.offset - halfA - b.half;
+    if (gap < 0) continue;
+    first ??= u;
+    const pa = sub(p, scale(u, halfA)), pb = add(n.point, scale(u, b.half));
+    if (!A.length) { const tip = scale(add(pa, pb), 0.5); A.push(tip); B.push(tip); }
+    A.push(pa); B.push(pb);
+    widest = Math.max(widest, gap);
+    if (gap >= G.maxGap) break;
+  }
+  if (A.length < 4 || widest < G.minGap) return null;
+  const p = a.properties;
+  return { a: A, b: B, joining: atEnd, chevrons: !!(p.ramp || p.oneway) };
+}
+
+/** A gore's boundary lines and its chevrons or hatching (in the road's local metres). */
+export function goreMarkings(g: Gore, fast: boolean): MarkingLine[] {
+  const G = MARKING_SPEC.gore;
+  const speed = fast ? 'fast' : 'slow';
+  const out: MarkingLine[] = [];
+  const bw = G.boundary[speed];
+  out.push({ xy: g.a, kind: 'gore', width: bw, structure: null }, { xy: g.b, kind: 'gore', width: bw, structure: null });
+  const n = g.a.length;
+  // Distance from the tip along the middle of the gore, and the gore's width, at each sample.
+  const mid = g.a.map((p, i) => scale(add(p, g.b[i]), 0.5));
+  const along = cumulative(mid);
+  const at = (d: number, side: XY[]): XY => {
+    let i = 1;
+    while (i < n - 1 && along[i] < d) i++;
+    const t = Math.min(1, Math.max(0, (d - along[i - 1]) / Math.max(1e-6, along[i] - along[i - 1])));
+    return add(side[i - 1], scale(sub(side[i], side[i - 1]), t));
+  };
+  const widthAt = (d: number) => dist(at(d, g.a), at(d, g.b));
+  const end = along[n - 1];
+  if (g.chevrons) {
+    const c = G.chevron[speed];
+    // Point in the direction of travel: towards the tip where traffic joins, away from it where it leaves.
+    for (let d = c.spacing * 0.75; d < end; d += c.spacing) {
+      const w = widthAt(d);
+      if (w < 1) continue;
+      const back = g.joining ? d + w / 2 : d - w / 2;
+      if (back < 0 || back > end) continue;
+      out.push({ xy: [at(back, g.a), at(d, mid), at(back, g.b)], kind: 'chevron', width: c.width, structure: null });
+    }
+  } else {
+    const h = G.hatch[speed];
+    for (let d = h.spacing * 0.5; d < end; d += h.spacing) {
+      const w = widthAt(d);
+      if (w < 0.6 || d + w > end) continue;
+      out.push({ xy: [at(d, g.a), at(d + w, g.b)], kind: 'hatch', width: h.width, structure: null });
+    }
+  }
+  return out;
 }
 
 // ---- interval helpers -----------------------------------------------------------------------------
@@ -299,18 +459,21 @@ export function crossSection(road: Road, tapers: RoadTapers | undefined): CrossS
     );
   }
   const prof = (s: number) => profileAt(road, s, L, tapers);
+  const twoWay = !p.dual && !p.oneway;
+  // (A ghost island pushes each direction out by half its width.)
+  const ghostHalf = (s: number) => (twoWay ? ghostWidth(road, tapers, s) / 2 : 0);
   const pos = (h: Half, x: number | ((s: number) => number)) => (s: number) => {
     const pr = prof(s);
     const o = pr.own[h.cw], d = pr.cw[h.cw];
-    const y = h.inner + h.sigma * (typeof x === 'number' ? x : x(s));
+    const y = h.inner + h.sigma * (ghostHalf(s) + (typeof x === 'number' ? x : x(s)));
     return d.offset + ((y - o.offset) * d.width) / o.width;
   };
   const running = (h: Half, s: number) => h.a + h.lanes.at(s) * lw;
-  return { W0, lw, halves, twoWay: !p.dual && !p.oneway, prof, pos, running };
+  return { W0, lw, halves, twoWay, prof, pos, running };
 }
 
 interface Track {
-  kind: 'edge' | 'lane' | 'centre' | 'laneDrop';
+  kind: 'edge' | 'lane' | 'centre' | 'laneDrop' | 'warning';
   /** Which edge zone breaks it (edges only). */
   side?: 'left' | 'right' | 'inner';
   /** Signed offset from the centreline (+ left of the drawing direction) at a distance along. */
@@ -368,6 +531,45 @@ function laneTracks(cs: CrossSection, h: Half, L: number, lead: number): Track[]
   return out;
 }
 
+/** Ways on from each lane (0 = nearside) of an approach with `n` lanes, as the traffic simulation drives them. */
+export function laneMoves(n: number, site: Pick<ArrowSite, 'left' | 'ahead' | 'right'>): { left: boolean; ahead: boolean; right: boolean }[] {
+  return Array.from({ length: n }, (_, i) => ({ left: i === 0 && site.left, ahead: site.ahead, right: i === n - 1 && site.right }));
+}
+
+/**
+ * One lane arrow as filled rings, in its own frame (u along the lane from the
+ * tail, v to the left; metres): a straight shaft and head ahead, a short bent
+ * arm and head to either side for a turn.
+ */
+export function arrowRings(m: { left: boolean; ahead: boolean; right: boolean }, A: { length: number; shaft: number; headWidth: number; headLength: number }): XY[][] {
+  const rings: XY[][] = [];
+  const rect = (p: XY, q: XY, w: number): XY[] => {
+    const e = norm(sub(q, p)), n: XY = [-e[1] * (w / 2), e[0] * (w / 2)];
+    return [add(p, n), add(q, n), sub(q, n), sub(p, n), add(p, n)];
+  };
+  const head = (base: XY, e: XY): XY[] => {
+    const n: XY = [-e[1] * (A.headWidth / 2), e[0] * (A.headWidth / 2)];
+    return [add(base, n), add(base, scale(e, A.headLength)), sub(base, n), add(base, n)];
+  };
+  const L = A.length;
+  const turns = (m.left ? 1 : 0) + (m.right ? 1 : 0);
+  if (!m.ahead && !turns) return rings;
+  // A turn on its own: the shaft sits a little to the other side, so the arrow stays in its lane.
+  const shift = !m.ahead && turns === 1 ? (m.left ? -0.35 : 0.35) : 0;
+  const shaftEnd = m.ahead ? L - A.headLength + 0.05 : L * 0.55 + A.shaft / 2;
+  rings.push(rect([0, shift], [shaftEnd, shift], A.shaft));
+  if (m.ahead) rings.push(head([L - A.headLength, shift], [1, 0]));
+  const theta = (40 * Math.PI) / 180;
+  for (const [on, side] of [[m.left, 1], [m.right, -1]] as const) {
+    if (!on) continue;
+    const from: XY = [m.ahead ? L * 0.35 : L * 0.55, shift];
+    const e: XY = [Math.cos(theta), side * Math.sin(theta)];
+    const to = add(from, scale(e, 0.6));
+    rings.push(rect(from, add(to, scale(e, 0.05)), A.shaft), head(to, e));
+  }
+  return rings;
+}
+
 /**
  * The markings of a road, in its own local metres. `tapers` narrow them where
  * the road blends into another; `zones` come from `markingZones`.
@@ -395,7 +597,17 @@ export function roadMarkings(road: Road, tapers: RoadTapers | undefined, zones: 
     tracks.push(...laneTracks(cs, h, L, MARKING_SPEC.laneDrop.lead[speed]));
   }
   // The centre line of a two-way road (a minor road only when it is wide enough: about 5 m of running lanes).
-  if (twoWay && (edged || lanesAcross(p) * cs.lw >= 5)) tracks.push({ kind: 'centre', offsetAt: cs.pos(cs.halves[0], 0) });
+  const ghosts: Ghost[] = twoWay ? tapers?.ghosts ?? [] : [];
+  const ghostSpans = ghosts.map(ghostSpan);
+  if (twoWay && (edged || lanesAcross(p) * cs.lw >= 5)) {
+    tracks.push({ kind: 'centre', offsetAt: cs.pos(cs.halves[0], 0), ...(ghosts.length ? { ivs: minus([[0, L]], ghostSpans) } : {}) });
+  }
+  // Ghost islands: broken lines round the island (not across the junction's mouth).
+  for (const gh of ghosts) {
+    const [g0, g5] = ghostSpan(gh);
+    const sides: Interval[] = [[g0, gh.at - gh.mouth], [gh.at + gh.mouth, g5]];
+    for (const h of cs.halves) tracks.push({ kind: 'warning', offsetAt: cs.pos(h, 0), ivs: sides });
+  }
 
   // Structure spans (no markings drawn in tunnels).
   const spans = road.structures.map((s) => ({ kind: s.kind, from: Math.max(0, s.from), to: Math.min(L, s.to) })).filter((s) => s.to > s.from);
@@ -446,6 +658,9 @@ export function roadMarkings(road: Road, tapers: RoadTapers | undefined, zones: 
       const c = MARKING_SPEC.centre[speed], w = MARKING_SPEC.warning[speed];
       dashes(t, minus(where, zones.warn), c.mark, c.gap, 'centre', c.width, false);
       dashes(t, within(where, zones.warn), w.mark, w.gap, 'warning', w.width, false);
+    } else if (t.kind === 'warning') {
+      const w = MARKING_SPEC.warning[speed];
+      dashes(t, where, w.mark, w.gap, 'warning', w.width, false);
     } else if (t.kind === 'laneDrop') {
       const d = MARKING_SPEC.laneDrop[speed];
       dashes(t, where, d.mark, d.gap, 'laneDrop', d.width, false);
@@ -454,5 +669,71 @@ export function roadMarkings(road: Road, tapers: RoadTapers | undefined, zones: 
       dashes(t, where, l.mark, l.gap, 'lane', l.width, true);
     }
   }
+  for (const gore of zones.gores ?? []) out.push(...goreMarkings(gore, fast));
+  const A = MARKING_SPEC.arrow[speed];
+  // Ghost islands: hatching where no turn lane uses the island, right-turn arrows in the turn lanes.
+  const pointOff = (s: number, y: number): XY => { const at = pointAt(g.xy, s, g.cum); return add(at.point, scale([-at.dir[1], at.dir[0]], y)); };
+  for (const gh of ghosts) {
+    const hF = cs.halves.find((h) => h.dir === 'forward')!, hB = cs.halves.find((h) => h.dir === 'backward')!;
+    const yF = cs.pos(hF, 0), yB = cs.pos(hB, 0);
+    const [g0, g5] = ghostSpan(gh);
+    const g1 = gh.at - gh.mouth - gh.turn, g2 = gh.at - gh.mouth, g3 = gh.at + gh.mouth, g4 = gh.at + gh.mouth + gh.turn;
+    const hatched: Interval[] = [[g0, gh.fwd ? g1 : g2], [gh.back ? g4 : g3, g5]];
+    const H = MARKING_SPEC.gore.hatch[speed];
+    for (const [a, b] of hatched) {
+      for (let s = a + H.spacing / 2; s < b; s += H.spacing) {
+        const w = Math.abs(yF(s) - yB(s));
+        if (w < 0.5 || s + w > b) continue;
+        const structure = structureAt(s);
+        if (structure === 'tunnel') continue;
+        out.push({ xy: [pointOff(s, yB(s)), pointOff(s + w, yF(s + w))], kind: 'hatch', width: H.width, structure });
+      }
+    }
+    // A right-turn arrow in each turn lane, pointing into the junction.
+    for (const [on, dir] of [[gh.fwd, 1], [gh.back, -1]] as const) {
+      if (!on || gh.turn < A.length + 2) continue;
+      const mid = dir === 1 ? g2 - A.before - A.length / 2 : g3 + A.before + A.length / 2;
+      const structure = structureAt(mid);
+      if (structure === 'tunnel') continue;
+      const at = pointAt(g.xy, mid, g.cum);
+      const travel: XY = dir === 1 ? at.dir : [-at.dir[0], -at.dir[1]];
+      const leftOf: XY = [-travel[1], travel[0]];
+      const base = sub(pointOff(mid, (yF(mid) + yB(mid)) / 2), scale(travel, A.length / 2));
+      for (const ring of arrowRings({ left: false, ahead: false, right: true }, A)) {
+        out.push({ xy: ring.map(([u, v]) => add(add(base, scale(travel, u)), scale(leftOf, v))), area: true, kind: 'arrow', width: 0, structure });
+      }
+    }
+  }
+  // Lane arrows on approaches with two or more lanes.
+  const changing = laneZoneSpans(road, tapers);
+  for (const site of zones.arrows ?? []) {
+    const h = cs.halves.find((x) => x.dir === site.dir);
+    if (!h) continue;
+    const back = site.dir === 'forward' ? -1 : 1; // towards where the traffic comes from
+    for (const rep of A.repeats) {
+      const tip = site.line + back * (A.before + rep);
+      const mid = tip + (back * A.length) / 2;
+      if (mid - A.length / 2 < 0 || mid + A.length / 2 > L) continue;
+      if (zones.stop.some(([a, b]) => mid > a && mid < b) || changing.some(([a, b]) => mid > a - 5 && mid < b + 5)) continue;
+      const n = Math.round(h.lanes.whole(mid));
+      if (n < 2) continue;
+      const structure = structureAt(mid);
+      if (structure === 'tunnel') continue;
+      const at = pointAt(g.xy, mid, g.cum);
+      const travel: XY = site.dir === 'forward' ? at.dir : [-at.dir[0], -at.dir[1]];
+      const leftOf: XY = [-travel[1], travel[0]];
+      const normal: XY = [-at.dir[1], at.dir[0]];
+      const moves = laneMoves(n, site);
+      for (let i = 0; i < n; i++) {
+        // (Lanes counted from the inner edge in the cross-section; lane 0 here is the nearside one.)
+        const off = cs.pos(h, h.a + (n - 1 - i + 0.5) * cs.lw)(mid);
+        const base = sub(add(at.point, scale(normal, off)), scale(travel, A.length / 2));
+        for (const ring of arrowRings(moves[i], A)) {
+          out.push({ xy: ring.map(([u, v]) => add(add(base, scale(travel, u)), scale(leftOf, v))), area: true, kind: 'arrow', width: 0, structure });
+        }
+      }
+    }
+  }
   return out;
 }
+

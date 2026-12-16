@@ -72,7 +72,10 @@ export const lanesBack = (s: RoadSpec): number => s.lanesBack ?? s.lanesPerDir;
 /** The spec of a two-way line drawn the other way. */
 export const reversedSpec = (s: RoadSpec): RoadSpec =>
   s.lanesBack === undefined && s.offB === undefined ? s
-    : { ...s, lanesPerDir: lanesBack(s), lanesBack: s.lanesPerDir, offF: carriagewayOffsetBack(s), offB: carriagewayOffset(s) };
+    : {
+      ...s, lanesPerDir: lanesBack(s), lanesBack: s.lanesPerDir, offF: carriagewayOffsetBack(s), offB: carriagewayOffset(s),
+      pocketF: s.pocketB, pocketB: s.pocketF,
+    };
 
 /** Half the paved width of the road, for junction sizes. */
 export const halfWidth = (s: RoadSpec) => s.width / 2;

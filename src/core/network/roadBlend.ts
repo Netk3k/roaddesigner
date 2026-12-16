@@ -2,8 +2,10 @@ import { haversine } from '../geometry/measure';
 import { mapColour } from '../osmRoadClasses';
 import { reserveWidth } from '../roadPresets';
 import type { DesignDocument, Junction, LngLat, Road } from '../types';
-import { classRank, junctionArms } from './junctionGeometry';
-import { baseLanes, laneZoneSpans, ownCarriageways, type Carriageway } from './laneLayout';
+import { classRank, ghostRoadId, junctionArms } from './junctionGeometry';
+import { roadGeometry } from './roadGeometry';
+import { cross, nearestOnLine, type XY } from '../geometry/polyline';
+import { baseLanes, laneZoneSpans, ownCarriageways, type Carriageway, type Ghost } from './laneLayout';
 
 /**
  * Where a road runs straight on into another road of a different class or
@@ -33,6 +35,8 @@ export interface Taper {
 export interface RoadTapers {
   start?: Taper;
   end?: Taper;
+  /** Ghost islands where it passes priority junctions that have one. */
+  ghosts?: Ghost[];
 }
 
 const END_MATCH_M = 1.5;
@@ -114,7 +118,54 @@ export function roadTapers(doc: DesignDocument, lengths: Map<string, { line: [nu
     });
     if (tapers.start || tapers.end) out.set(road.id, tapers);
   }
+  // Ghost islands at priority junctions that have one.
+  for (const j of doc.junctions) {
+    if (!j.ghostIsland || j.control !== 'priority') continue;
+    const arms = junctionArms(j, doc.roads);
+    const id = ghostRoadId(j, arms, doc.roads);
+    const road = id ? doc.roads.find((r) => r.id === id) : undefined;
+    if (!road) continue;
+    const gh = ghostAt(j, road, arms);
+    if (!gh) continue;
+    const t = out.get(road.id) ?? {};
+    out.set(road.id, { ...t, ghosts: [...(t.ghosts ?? []), gh] });
+  }
   return out;
+}
+
+/** Ghost island turn lane and taper lengths (m), up to 40 mph and above. */
+export const GHOST_SPEC = { slow: { turn: 25, taper: 30 }, fast: { turn: 45, taper: 55 } } as const;
+
+/**
+ * The ghost island of junction `j` on its main road: where along the road,
+ * how wide the side roads' mouth is, and which directions turn right there.
+ * Shortened to fit the road (null if there is no room for one).
+ */
+function ghostAt(j: Junction, road: Road, arms: ReturnType<typeof junctionArms>): Ghost | null {
+  const g = roadGeometry(road);
+  const at = nearestOnLine(g.xy, g.proj.toLocal(j.position), g.cum).along;
+  const f = arms.find((a) => a.id === `${road.id}:f`), b = arms.find((a) => a.id === `${road.id}:b`);
+  if (!f || !b) return null;
+  const sides = arms.filter((a) => a.roadId !== road.id);
+  if (!sides.length) return null;
+  let mouth = 3;
+  const banned = new Set(j.bannedTurns ?? []);
+  const right = (from: typeof f) => {
+    const t: XY = [-from.dir[0], -from.dir[1]];
+    return sides.some((o) => o.outbound && !banned.has(`${from.id}>${o.id}`) && cross(t, o.dir) < -0.5);
+  };
+  for (const o of sides) {
+    const sin = Math.abs(cross(f.dir, o.dir));
+    if (sin > 0.2) mouth = Math.max(mouth, o.halfWidth / sin + 2);
+  }
+  const p = road.properties;
+  const spec = GHOST_SPEC[(p.speedUnit === 'km/h' ? p.speedLimit / 1.609 : p.speedLimit) > 40 ? 'fast' : 'slow'];
+  // Room each side of the mouth, less a little at the road's end.
+  const room = Math.min(at, g.length - at) - mouth - 2;
+  const want = spec.turn + spec.taper;
+  if (room < 20) return null;
+  const k = Math.min(1, room / want);
+  return { at, mouth, turn: spec.turn * k, taper: spec.taper * k, fwd: right(b), back: right(f) };
 }
 
 export interface Profile {

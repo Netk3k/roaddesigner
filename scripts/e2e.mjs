@@ -1162,6 +1162,65 @@ async function phase5() {
   const withGrass = await page.evaluate((id) => window.__roadDesigner.controller.map.queryRenderedFeatures({ layers: ['rd-junction-island-bridge'] }).filter((f) => f.properties.junctionId === id).length, rb.id);
   check('Roundabout: the grass island can be put back in the junction panel', withGrass > 0, `${withGrass}`);
   await page.click('[data-testid=tool-select]');
+
+  // ---- Stage 4: gores with chevrons, lane arrows, ghost islands ----
+  await page.evaluate(() => window.__roadDesigner.store.getState().selectJunction(null));
+  const featuresAt = (center, zoom, layers) => page.evaluate(async ([c, z, ls]) => {
+    const m = window.__roadDesigner.controller.map;
+    m.jumpTo({ center: c, zoom: z, bearing: 0, pitch: 0 });
+    await new Promise((r) => m.once('idle', r));
+    return m.queryRenderedFeatures({ layers: ls }).map((f) => ({ layer: f.layer.id, id: f.properties.id, width: f.properties.width, area: f.properties.area }));
+  }, [center, zoom, layers]);
+  const slipId = await page.evaluate(() => { const rs = window.__roadDesigner.store.getState().history.present.roads; return rs[rs.length - 1].id; });
+  const gz = await featuresAt(at(-110, -112), 18.6, ['rd-gore-fill', 'rd-gore-nose', 'rd-markings-ground']);
+  const goreFill = gz.filter((f) => f.layer === 'rd-gore-fill' && f.id === slipId).length;
+  const goreNose = gz.filter((f) => f.layer === 'rd-gore-nose' && f.id === slipId).length;
+  const chevrons = gz.some((f) => f.layer === 'rd-markings-ground' && f.id === slipId && f.width === 0.6);
+  check('Gores: a slip road joining the motorway has a paved gore, a nose and chevrons (diag 1042)', goreFill > 0 && goreNose > 0 && chevrons, JSON.stringify({ goreFill, goreNose, chevrons }));
+  await jump(at(-165, -105), 18.4);
+  await shot('78-gore-chevrons');
+  // The A road has two lanes each way (above): arrows on its approaches to the T-junction.
+  const aId = await page.evaluate(() => window.__roadDesigner.store.getState().history.present.roads[1].id);
+  const az = await featuresAt(at(-30, 60), 19, ['rd-marking-areas-ground']);
+  const arrows = az.filter((f) => f.id === aId).length;
+  check('Lane arrows: on a two-lanes-each-way approach to a junction', arrows > 0, `${arrows} arrow feature(s)`);
+  await shot('79-lane-arrows');
+  const arFar = await featuresAt(at(-30, 60), 15.5, ['rd-marking-areas-ground']);
+  check('Lane arrows: not drawn when zoomed out', arFar.length === 0, `${arFar.length}`);
+  // Ghost island: back to one lane each way, then turned on in the junction panel.
+  await page.evaluate((id) => {
+    const st = window.__roadDesigner.store.getState();
+    st.updateRoad(id, { lanes: 2 });
+    st.selectJunction('jt');
+  }, aId);
+  await page.waitForSelector('[data-testid=junction-ghost-island]');
+  const ghostWidth = () => page.evaluate(async (c) => {
+    const m = window.__roadDesigner.controller.map;
+    m.jumpTo({ center: c, zoom: 18.5, bearing: 0, pitch: 0 });
+    await new Promise((r) => m.once('idle', r));
+    const id = window.__roadDesigner.store.getState().history.present.roads[1].id;
+    const p = m.project(c);
+    // Paved width across the road where the right-turn lane is: rendered road fill along a vertical probe.
+    let n = 0;
+    for (let dy = -40; dy <= 40; dy += 0.5) if (m.queryRenderedFeatures([p.x, p.y + dy], { layers: ['rd-ground-fill', 'rd-taper-fill'] }).some((f) => f.properties.id === id)) n++;
+    return n;
+  }, at(-40, 60));
+  const wBefore = await ghostWidth();
+  await page.check('[data-testid=junction-ghost-island]');
+  await page.waitForTimeout(400);
+  const ghost = await page.evaluate(() => window.__roadDesigner.store.getState().history.present.junctions.find((j) => j.id === 'jt')?.ghostIsland);
+  const wAfter = await ghostWidth();
+  const gm = await featuresAt(at(40, 60), 18.5, ['rd-markings-ground', 'rd-marking-areas-ground']);
+  const gArrows = gm.filter((f) => f.layer === 'rd-marking-areas-ground' && f.id === aId).length;
+  check('Ghost island: turned on in the junction panel, the main road widens and a right-turn arrow is painted',
+    ghost === true && wAfter > wBefore + 3 && gArrows > 0, JSON.stringify({ ghost, wBefore, wAfter, gArrows }));
+  await jump(at(0, 60), 17.6);
+  await waitIdle();
+  await shot('80-ghost-island');
+  await page.click('[data-testid=undo]');
+  await page.waitForTimeout(300);
+  check('Ghost island: undo turns it off', !(await page.evaluate(() => window.__roadDesigner.store.getState().history.present.junctions.find((j) => j.id === 'jt')?.ghostIsland)));
+  await page.evaluate(() => window.__roadDesigner.store.getState().selectJunction(null));
 }
 
 async function fixes() {

@@ -102,7 +102,7 @@ export function carriageways(road: Road, tapers?: RoadTapers, under: Interval[] 
   const lead = (p.dual ? carriagewayWidth(p) : p.width) + 4;
   if (tapers?.start) zones.push([0, tapers.start.length + lead]);
   if (tapers?.end) zones.push([g.length - tapers.end.length - lead, g.length]);
-  for (const [a, b] of laneZoneSpans(road)) zones.push([a - lead, b + lead]);
+  for (const [a, b] of laneZoneSpans(road, tapers)) zones.push([a - lead, b + lead]);
   const plainColours = { fill: mapColour(p.roadClass), designFill: p.colour, casing: casingColour(p.roadClass) };
   for (const pc of pieces) {
     let points = pc.xy;
@@ -220,24 +220,29 @@ export function markingFeatures(doc: DesignDocument): FC {
     let hit = markingCache.get(road);
     if (!hit || hit.key !== key) {
       const g = roadGeometry(road);
-      const groups = new Map<string, { level: string; width: number; lines: [number, number][][] }>();
+      const groups = new Map<string, { level: string; width: number; area: boolean; lines: [number, number][][] }>();
       for (const m of roadMarkings(road, t, z)) {
         const level = m.structure === 'bridge' ? 'bridge' : 'ground';
-        const k = `${level}|${m.width}`;
+        const k = m.area ? `${level}|area` : `${level}|${m.width}`;
         let grp = groups.get(k);
-        if (!grp) groups.set(k, (grp = { level, width: m.width, lines: [] }));
+        if (!grp) groups.set(k, (grp = { level, width: m.width, area: !!m.area, lines: [] }));
         grp.lines.push(m.xy.map(g.proj.toLngLat));
       }
+      const ink = { mapInk: inkOn(mapColour(road.properties.roadClass)), designInk: inkOn(road.properties.colour) };
       hit = {
         key,
-        features: [...groups.values()].map((grp) => ({
-          type: 'Feature',
-          geometry: { type: 'MultiLineString', coordinates: grp.lines },
-          properties: {
-            id: road.id, level: grp.level, width: grp.width, class: road.properties.roadClass,
-            mapInk: inkOn(mapColour(road.properties.roadClass)), designInk: inkOn(road.properties.colour),
-          },
-        })),
+        features: [...groups.values()].map((grp): GeoJSON.Feature => (grp.area
+          ? {
+            // Painted shapes (lane arrows).
+            type: 'Feature',
+            geometry: { type: 'MultiPolygon', coordinates: grp.lines.map((r) => [r]) },
+            properties: { id: road.id, level: grp.level, area: 1, class: road.properties.roadClass, ...ink },
+          }
+          : {
+            type: 'Feature',
+            geometry: { type: 'MultiLineString', coordinates: grp.lines },
+            properties: { id: road.id, level: grp.level, width: grp.width, class: road.properties.roadClass, ...ink },
+          })),
       };
       markingCache.set(road, hit);
     }
@@ -319,12 +324,39 @@ export function selectionFeatures(doc: DesignDocument, selectedRoadId: string | 
   return fc(road ? roadFeatures(road, designTapers(doc).get(road.id), markingZones(doc).get(road.id)?.under) : []);
 }
 
+/** Gore features, kept while the marking zones (and so the gore) stay the same. */
+const goreCache = new WeakMap<object, GeoJSON.Feature[]>();
+
 export function networkFeatures(doc: DesignDocument): FC {
   const features: GeoJSON.Feature[] = [];
   const tapers = designTapers(doc);
   const zones = markingZones(doc);
   for (const road of doc.roads) {
     for (const f of roadFeatures(road, tapers.get(road.id), zones.get(road.id)?.under)) features.push(f);
+    // Paved gores where it joins or leaves another road (a slip road's nose).
+    const gores = zones.get(road.id)?.gores;
+    if (gores?.length) {
+      const g = roadGeometry(road);
+      for (const gore of gores) {
+        const hit = goreCache.get(gore);
+        if (hit) { features.push(...hit); continue; }
+        const own: GeoJSON.Feature[] = [];
+        goreCache.set(gore, own);
+        const ring = [...gore.a, ...gore.b.slice().reverse(), gore.a[0]].map(g.proj.toLngLat);
+        own.push({
+          type: 'Feature',
+          geometry: { type: 'Polygon', coordinates: [ring] },
+          properties: { kind: 'custom', id: road.id, gore: 1, class: gore.roadClass, colour: gore.colour },
+        });
+        // Its nose: the kerb across the wide end, where the grass between the roads begins.
+        own.push({
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: [gore.a[gore.a.length - 1], gore.b[gore.b.length - 1]].map(g.proj.toLngLat) },
+          properties: { kind: 'custom', id: road.id, goreNose: 1, class: gore.roadClass },
+        });
+        features.push(...own);
+      }
+    }
   }
   for (const e of doc.osmEdits) {
     const hit = editCache.get(e);

@@ -192,6 +192,36 @@ road, the snap keeps the real road's line and half-width with the designed
 road (`Road.joins`, saved in the project, swapped by reverse and dropped from
 pieces that lose that end).
 
+### Junction and merge markings (Phase 5)
+
+`markingZones` also returns `gores` and `arrows`. A gore (`goreBetween`, in
+`mergeZones`) is two chains of points along the joining road's edge and the
+other road's edge, from the tip where they touch to where they are
+`MARKING_SPEC.gore.maxGap` apart; `goreMarkings` draws its boundary lines and
+chevrons (one-way joining road; apex the way traffic goes) or hatching.
+`networkData` adds each gore as a paved Polygon (`gore: 1`, `rd-gore-fill`,
+in the main road's colour) and its nose as a line (`goreNose: 1`,
+`rd-gore-nose`). An arrow site is a junction approach (an inbound arm, its
+distance to the stop line, which of left / ahead / right are possible and
+not banned); `laneMoves` gives each lane its arrows by the simulation's lane
+rule and `arrowRings` builds them as filled shapes (`MarkingLine.area`),
+drawn by `rd-marking-areas-{level}`.
+
+Ghost islands are a junction option (`Junction.ghostIsland`).
+`junctionGeometry.ghostRoadId` picks the road that widens (the top-class
+two-way single road running through a priority junction), and
+`roadBlend.roadTapers` adds a `Ghost` (`at`, `mouth`, `turn`, `taper`,
+`fwd`, `back`) to its tapers. `laneLayout.ghostWidth` widens the carriageway
+by a lane over the island (both ways move out by half a lane),
+`laneZoneSpans` includes it so it is drawn in fine steps, `crossSection`
+shifts each half out, and `roadMarkings` draws the warning lines round the
+island, the hatching where no turn lane opens and the right-turn arrows, and
+leaves the centre line out across it. In the simulation `designSections`
+cuts the road at the middle of each taper, where each turn lane opens and at
+the junction; the turn-lane section has one more lane that way, flagged
+`pocketF` / `pocketB` and set as `SimLink.pocket`, and `laneMapping` lets
+only right turns leave from a pocket link's offside lane.
+
 ### Real-road lane markings
 
 `map/layers/osmMarkings.ts` adds style layers on the vector tiles, one per
