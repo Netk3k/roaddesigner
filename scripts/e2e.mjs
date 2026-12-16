@@ -25,6 +25,7 @@ const consoleErrors = [];
 page.on('console', (m) => m.type() === 'error' && consoleErrors.push(m.text()));
 page.on('pageerror', (e) => consoleErrors.push(String(e)));
 page.on('dialog', (d) => d.accept());
+page.on('framenavigated', (f) => f === page.mainFrame() && process.env.E2E_NAVLOG && console.log('NAV', f.url()));
 if (process.env.E2E_DEBUG) { page.on('crash', () => console.log('PAGE CRASH')); page.on('load', () => console.log('LOAD', new Error().stack.split('\n').length)); page.on('popup', () => console.log('POPUP')); page.on('download', (d) => console.log('DOWNLOAD', d.suggestedFilename())); page.on('framenavigated', (f) => f === page.mainFrame() && console.log('NAV', f.url())); }
 const hostStats = {};
 page.on('response', (r) => {
@@ -63,8 +64,23 @@ const canonical = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === 'object
   ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
 /** Point dx/dy metres east/north of a lon/lat. */
 const offset = (o, dx, dy) => [o[0] + dx / (111320 * Math.cos((o[1] * Math.PI) / 180)), o[1] + dy / 111320];
+/** A new document (not just a new hash), so nothing carries over from earlier sections. */
+const freshPage = async () => {
+  await page.goto('about:blank');
+  await page.goto(`${BASE}/#16/52.5861/-1.8407`);
+  await page.waitForSelector('[data-testid=map][data-ready=true]', { timeout: 30000 });
+  await waitIdle();
+};
 const jump = async (center, zoom) => {
-  await page.evaluate(([c, z]) => window.__roadDesigner.controller.map.jumpTo({ center: c, zoom: z, bearing: 0, pitch: 0 }), [center, zoom]);
+  const go = () => page.evaluate(([c, z]) => window.__roadDesigner.controller.map.jumpTo({ center: c, zoom: z, bearing: 0, pitch: 0 }), [center, zoom]);
+  // Long full runs have seen Playwright report "Execution context was destroyed" here while the
+  // page itself carried on (same document, same state): retry once rather than abort the run.
+  try { await go(); } catch (e) {
+    if (!/Execution context was destroyed/.test(String(e))) throw e;
+    await page.waitForLoadState('domcontentloaded');
+    await page.waitForFunction(() => !!window.__roadDesigner?.controller?.map);
+    await go();
+  }
   await waitIdle();
 };
 
@@ -297,7 +313,12 @@ try {
   await phase2();
   await phase3();
   await phase4();
+  // Start the later sections in a new document, as E2E_ONLY does: after ~20 minutes in one document,
+  // Playwright began reporting "Execution context was destroyed" on every map jump at this point
+  // (while the page itself carried on unchanged), so the run never reached them.
+  await freshPage();
   await fixes();
+  await freshPage();
   await phase5();
 } catch (e) {
   if (e !== 'done') {
