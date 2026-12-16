@@ -273,7 +273,7 @@ export function buildJunctionShapes(j: Junction, arms: JunctionArm[]): JunctionS
 }
 
 /** Distance from the centre at which an approach clears the other roads. */
-function stopLineDistance(arm: JunctionArm, arms: JunctionArm[]): number {
+export function stopLineDistance(arm: JunctionArm, arms: JunctionArm[]): number {
   let d = 2;
   for (const o of arms) {
     if (o === arm) continue;

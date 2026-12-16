@@ -5,6 +5,7 @@ import { casingColour, mapColour } from '../core/osmRoadClasses';
 import { plateFor } from '../core/network/plates';
 import { classRank, isOverhead, junctionShapesLngLat } from '../core/network/junctionGeometry';
 import { roadGeometry } from '../core/network/roadGeometry';
+import { markingZones, roadMarkings } from '../core/network/laneMarkings';
 import { osmRoadWidth } from '../core/osmRoadClasses';
 import type { DesignDocument, Road, RoadProperties, StructureSpan } from '../core/types';
 
@@ -156,6 +157,56 @@ function roadFeatures(road: Road, tapers: RoadTapers | undefined): GeoJSON.Featu
   }));
   drawnCache.set(road, { key, features });
   return features;
+}
+
+/**
+ * Lane markings of each road (one multi-line per level and line width), kept
+ * while the road, its tapers and the junctions along it stay the same.
+ */
+const markingCache = new WeakMap<Road, { key: string; features: GeoJSON.Feature[] }>();
+
+/** White lines, or grey ones on a road drawn white or nearly (minor roads), so they still show. */
+function inkOn(fill: string): string {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(fill.trim());
+  if (!m) return '#ffffff';
+  const [r, g, b] = m.slice(1).map((h) => parseInt(h, 16) / 255);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.9 ? '#a4a9b0' : '#ffffff';
+}
+
+export function markingFeatures(doc: DesignDocument): FC {
+  const features: GeoJSON.Feature[] = [];
+  const tapers = designTapers(doc);
+  const zones = markingZones(doc);
+  for (const road of doc.roads) {
+    const t = tapers.get(road.id), z = zones.get(road.id);
+    const key = JSON.stringify([t ?? 0, z ?? 0]);
+    let hit = markingCache.get(road);
+    if (!hit || hit.key !== key) {
+      const g = roadGeometry(road);
+      const groups = new Map<string, { level: string; width: number; lines: [number, number][][] }>();
+      for (const m of roadMarkings(road, t, z)) {
+        const level = m.structure === 'bridge' ? 'bridge' : 'ground';
+        const k = `${level}|${m.width}`;
+        let grp = groups.get(k);
+        if (!grp) groups.set(k, (grp = { level, width: m.width, lines: [] }));
+        grp.lines.push(m.xy.map(g.proj.toLngLat));
+      }
+      hit = {
+        key,
+        features: [...groups.values()].map((grp) => ({
+          type: 'Feature',
+          geometry: { type: 'MultiLineString', coordinates: grp.lines },
+          properties: {
+            id: road.id, level: grp.level, width: grp.width, class: road.properties.roadClass,
+            mapInk: inkOn(mapColour(road.properties.roadClass)), designInk: inkOn(road.properties.colour),
+          },
+        })),
+      };
+      markingCache.set(road, hit);
+    }
+    for (const f of hit.features) features.push(f);
+  }
+  return fc(features);
 }
 
 /** Drawn remainders of each edited real road. */

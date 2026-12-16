@@ -44,6 +44,8 @@ export interface MapOptions {
   showLabels: boolean;
   /** 'map': custom roads look exactly like real roads; 'design': per-road colours. */
   customRoadStyle: 'map' | 'design';
+  /** UK lane markings on designed roads when zoomed right in. */
+  laneMarkings: boolean;
 }
 
 /** Live traffic simulation controls. Runtime-only: never saved with a project. */
@@ -237,7 +239,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       roundaboutRadius: 25, roundaboutIsland: 16, roundaboutOverhead: false,
     },
     draft: null,
-    mapOptions: { basemap: 'streets', showOsmRoads: true, osmRoadOpacity: 0.35, showLabels: true, customRoadStyle: 'map' },
+    mapOptions: { basemap: 'streets', showOsmRoads: true, osmRoadOpacity: 0.35, showLabels: true, customRoadStyle: 'map', laneMarkings: true },
     cursor: null,
     view: null,
     notice: null,

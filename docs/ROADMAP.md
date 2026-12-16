@@ -88,8 +88,9 @@ state of every system after Phase 4, see [SYSTEMS_OVERVIEW.md](SYSTEMS_OVERVIEW.
 - [ ] Peak / off-peak profiles; optionally calibrated with DfT counts and ONS
       population
 
-## Phase 5 – Lane-level rendering
-- Lane markings (edge lines, lane dividers, centre lines) via metric line offsets
+## Phase 5 – Lane-level rendering (in progress, see PHASE5_PLAN.md)
+- [x] Lane markings (edge lines, lane dividers, centre lines, warning lines,
+      broken edges at side roads and merges) via metric line offsets
 - Per-carriageway lane configuration (e.g. lane drops, climbing lanes)
 - Hard shoulders, central reserve, verges as separate bands
 - Polygon (footprint) generation for each road for accurate GIS export

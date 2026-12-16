@@ -53,6 +53,10 @@ export function MapOptionsMenu() {
                 data-testid={`road-style-${v}`} onClick={() => set({ customRoadStyle: v })}>{label}</button>
             ))}
           </div>
+          <label className="check" title="UK edge, lane and centre lines on designed roads, from zoom 17">
+            <input type="checkbox" checked={opts.laneMarkings !== false} data-testid="toggle-lane-markings" onChange={(e) => set({ laneMarkings: e.target.checked })} />
+            Lane markings (zoom in)
+          </label>
           <label className="slider" aria-disabled={opts.basemap !== 'satellite'}>
             <span>OSM road overlay on satellite</span>
             <input

@@ -2,7 +2,7 @@
  * End-to-end test of Phases 1–4 against live map data.
  *   npm run build && npx vite preview --port 4173 &   then   npm run e2e
  * Env: BASE_URL (default http://localhost:4173), SHOTS (screenshot dir, default ./test-results),
- *      E2E_ONLY=phase2|phase3|phase4|fixes (only that part)
+ *      E2E_ONLY=phase2|phase3|phase4|fixes|phase5 (only that part; several: phase4,fixes)
  */
 import { chromium } from 'playwright';
 import fs from 'node:fs';
@@ -69,7 +69,7 @@ const jump = async (center, zoom) => {
 
 try {
   // E2E_ONLY=phase2|phase3|phase4|fixes runs just that part (quick iteration); several: phase4,fixes.
-  const parts = { phase2, phase3, phase4, fixes };
+  const parts = { phase2, phase3, phase4, fixes, phase5 };
   const only = (process.env.E2E_ONLY ?? '').split(',').filter((k) => parts[k]).map((k) => parts[k]);
   if (only.length) {
     await page.goto(`${BASE}/#16/52.5861/-1.8407`);
@@ -297,6 +297,7 @@ try {
   await phase3();
   await phase4();
   await fixes();
+  await phase5();
 } catch (e) {
   if (e !== 'done') {
     check('Unexpected error', false, String(e?.stack ?? e));
@@ -966,6 +967,80 @@ async function phase3() {
 // Fixes before Phase 5: roads through roundabouts join, one-way link roads and
 // reversing, upgrading real roads.
 // =============================================================================
+// ---- Phase 5: lane-level rendering ---------------------------------------------------------------
+async function phase5() {
+  await page.click('[data-testid=tool-select]');
+  await page.evaluate(() => window.__roadDesigner.store.getState().newProject());
+  const O = [-1.7985, 52.5835];
+  const at = (dx, dy) => offset(O, dx, dy);
+  // A dual motorway with a bridge, and an A road with a side road at a T-junction.
+  await page.evaluate(({ m, a, b, jt }) => {
+    const st = window.__roadDesigner.store.getState();
+    st.addRoad(m, 'motorway', { dual: true, curved: false });
+    st.addRoad(a, 'a-road', { curved: false });
+    st.addRoad(b, 'b-road', { curved: false, speedLimit: 30 });
+    st.applyDoc((d) => ({
+      ...d,
+      roads: d.roads.map((r, i) => (i === 0 ? { ...r, structures: [{ id: 's1', kind: 'bridge', from: 380, to: 420 }] } : r)),
+      junctions: [{ id: 'jt', name: '', position: jt, control: 'priority', cornerRadius: 8, cornerRadii: {}, roundaboutRadius: 18, islandRadius: 9, markings: true, osmArms: [], excludedArms: [] }],
+    }));
+    st.selectRoad(null);
+  }, { m: [at(-400, -120), at(400, -120)], a: [at(-300, 60), at(300, 60)], b: [at(0, 60), at(0, 250)], jt: at(0, 60) });
+  const rendered = (center, zoom) => page.evaluate(async ([c, z]) => {
+    const m = window.__roadDesigner.controller.map;
+    m.jumpTo({ center: c, zoom: z, bearing: 0, pitch: 0 });
+    await new Promise((r) => m.once('idle', r));
+    const fs = m.queryRenderedFeatures({ layers: ['rd-markings-ground', 'rd-markings-bridge'] });
+    return { ground: fs.filter((f) => f.layer.id === 'rd-markings-ground').length, bridge: fs.filter((f) => f.layer.id === 'rd-markings-bridge').length,
+      widths: [...new Set(fs.map((f) => f.properties.width))].sort() };
+  }, [center, zoom]);
+  const far = await rendered(at(0, -120), 15.5);
+  check('Lane markings: not drawn when zoomed out', far.ground + far.bridge === 0, JSON.stringify(far));
+  const mw = await rendered(at(0, -120), 18.5);
+  check('Lane markings: drawn on a motorway when zoomed in (edge and lane lines)', mw.ground > 0 && mw.widths.includes(0.2) && mw.widths.includes(0.15), JSON.stringify(mw));
+  await shot('70-lane-markings-motorway');
+  check('Lane markings: carried on the bridge deck', mw.bridge > 0, `${mw.bridge} bridge feature(s)`);
+  const tj = await rendered(at(0, 60), 19);
+  check('Lane markings: a T-junction (centre, warning and broken edge lines)', tj.ground > 0 && tj.widths.includes(0.1) && tj.widths.includes(0.15), JSON.stringify(tj));
+  await shot('71-lane-markings-t-junction');
+  // The side road stops at its give-way line: nothing of it inside the main road.
+  const sideInside = await page.evaluate((jt) => {
+    const m = window.__roadDesigner.controller.map;
+    const p = m.project(jt);
+    const fs = m.queryRenderedFeatures([[p.x - 2, p.y - 2], [p.x + 2, p.y - 15]], { layers: ['rd-markings-ground'] });
+    const sideId = window.__roadDesigner.store.getState().history.present.roads[2].id;
+    return fs.filter((f) => f.properties.id === sideId).length;
+  }, at(0, 60));
+  check('Lane markings: the side road\'s lines stop at its give-way line', sideInside === 0, `${sideInside} side-road feature(s) at the junction`);
+  // Toggle in the layers menu.
+  await page.click('[data-testid=map-options]');
+  await page.click('[data-testid=toggle-lane-markings]');
+  const off = await rendered(at(0, -120), 18.5);
+  check('Lane markings: the layers menu switches them off', off.ground + off.bridge === 0, JSON.stringify(off));
+  await page.click('[data-testid=toggle-lane-markings]');
+  await page.click('[data-testid=map-options]');
+  const on = await rendered(at(0, -120), 18.5);
+  check('Lane markings: and back on', on.ground > 0);
+  // Editing a road redraws its markings (two lanes each way on the A road: lane lines appear).
+  const parts = () => page.evaluate(async (c) => {
+    const m = window.__roadDesigner.controller.map;
+    m.jumpTo({ center: c, zoom: 19, bearing: 0, pitch: 0 });
+    await new Promise((r) => m.once('idle', r));
+    const id = window.__roadDesigner.store.getState().history.present.roads[1].id;
+    return m.queryRenderedFeatures({ layers: ['rd-markings-ground'] }).filter((f) => f.properties.id === id)
+      .reduce((n, f) => n + (f.geometry.type === 'MultiLineString' ? f.geometry.coordinates.length : 1), 0);
+  }, at(-150, 60));
+  const before = await parts();
+  await page.evaluate(() => {
+    const st = window.__roadDesigner.store.getState();
+    st.updateRoad(st.history.present.roads[1].id, { lanes: 4 });
+  });
+  await page.waitForTimeout(300);
+  const after = await parts();
+  check('Lane markings: follow an edit (four lanes: lane lines appear)', after > before + 2, `${before} → ${after} line pieces in view`);
+  await shot('72-lane-markings-four-lanes');
+}
+
 async function fixes() {
   await page.click('[data-testid=tool-select]');
   await page.evaluate(() => window.__roadDesigner.store.getState().newProject());

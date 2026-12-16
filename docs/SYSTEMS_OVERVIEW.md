@@ -10,8 +10,8 @@ do next. Measurements are from this review unless marked otherwise.
 | | |
 |---|---|
 | Code | ~18,100 lines of TypeScript / TSX / CSS in 90 files (React 19, MapLibre GL 6, Zustand 5, Vite 8) |
-| Unit tests | 205, all passing (22 files, ~8 s) |
-| End-to-end checks | 180 in a real browser on real map data, all passing (Phase 2: 43, Phase 3: 44, Phase 4: 80, fixes before Phase 5: 13) |
+| Unit tests | 213, all passing (23 files, ~8 s) |
+| End-to-end checks | 188 in a real browser on real map data, all passing (Phase 2: 43, Phase 3: 44, Phase 4: 80, fixes before Phase 5: 13, Phase 5: 8) |
 | Type check | clean |
 | Dependencies | 6 runtime; `npm audit`: 0 vulnerabilities; all within a patch release of latest |
 | Bundle | 1.5 MB app script (mostly MapLibre) + 0.5 MB MapLibre worker + 0.17 MB traffic worker |

@@ -20,6 +20,10 @@ export const NETWORK_SOURCE = 'rd-network';
 export const SELECTION_SOURCE = 'rd-selection-lines';
 export const JUNCTION_SOURCE = 'rd-junctions';
 export const LABEL_SOURCE = 'rd-labels';
+/** Lane markings of designed roads (Phase 5). */
+export const MARKING_SOURCE = 'rd-markings';
+export const markingLayerId = (level: 'ground' | 'bridge') => `rd-markings-${level}`;
+export const MARKING_LAYERS = [markingLayerId('ground'), markingLayerId('bridge')];
 
 type Level = 'tunnel' | 'ground' | 'bridge';
 const LEVELS: Level[] = ['tunnel', 'ground', 'bridge'];
@@ -78,7 +82,7 @@ const osmBase: ExpressionSpecification = [
 // ---- layer ids ---------------------------------------------------------------
 
 export const osmLayerId = (level: Level, part: 'casing' | 'fill') => `osm-${level}-${part}`;
-export const rdLayerId = (level: Level, part: 'casing' | 'fill' | 'centre') => `rd-${level}-${part}`;
+export const rdLayerId = (level: Level, part: 'casing' | 'fill') => `rd-${level}-${part}`;
 /** Tapers where a road blends into the next one: square-ended steps, so they join without beads. */
 export const RD_TAPER_CASING = 'rd-taper-casing';
 export const RD_TAPER_FILL = 'rd-taper-fill';
@@ -133,6 +137,22 @@ export function withHiddenIds(base: FilterSpecification | undefined, ids: number
 }
 
 // ---- layer builders -----------------------------------------------------------
+
+/** Lane markings: true-scale white lines, faded in from zoom 16.5 (they are under a pixel wide before that). */
+const MARKING_MIN_ZOOM = 16.5;
+const markingWidth = (latitude: number) => metricLineWidth(['get', 'width'], latitude, 0.5);
+function markingLayer(level: 'ground' | 'bridge', latitude: number): LayerSpecification {
+  return {
+    id: markingLayerId(level), type: 'line', source: MARKING_SOURCE, minzoom: MARKING_MIN_ZOOM,
+    filter: ['==', ['get', 'level'], level],
+    layout: { 'line-cap': 'butt', 'line-join': 'round' },
+    paint: {
+      'line-color': ['get', 'mapInk'],
+      'line-opacity': ['interpolate', ['linear'], ['zoom'], MARKING_MIN_ZOOM, 0, 17.3, 0.95],
+      'line-width': markingWidth(latitude),
+    },
+  };
+}
 
 export function roadStackLayers(latitude: number): LayerSpecification[] {
   const out: LayerSpecification[] = [];
@@ -193,13 +213,7 @@ export function roadStackLayers(latitude: number): LayerSpecification[] {
         id: RD_TAPER_FILL, type: 'line', source: NETWORK_SOURCE, filter: taperFilter, layout: taperLayout,
         paint: { 'line-color': RD_MAP_FILL, 'line-width': rdW },
       } satisfies LayerSpecification] : []),
-      {
-        // Centre line, design-colour mode only (real maps don't draw lane markings).
-        id: rdLayerId(level, 'centre'), type: 'line', source: NETWORK_SOURCE,
-        filter: ['all', rdFilter, ['!', ['get', 'dual']], ['!', ['to-boolean', ['get', 'oneway']]], ['>=', ['get', 'lanes'], 2]], minzoom: 15,
-        layout: { 'line-cap': 'butt', 'line-join': 'round', visibility: 'none' },
-        paint: { 'line-color': '#ffffff', 'line-opacity': 0.9, 'line-dasharray': [4, 6], 'line-width': metricLineWidth(0.15, latitude, 0.75) },
-      },
+      ...(level === 'tunnel' ? [] : [markingLayer(level, latitude)]),
     );
     if (level === 'ground') {
       out.push(
@@ -280,8 +294,8 @@ export function updateNetworkScale(map: MlMap, latitude: number): void {
     map.setPaintProperty(osmLayerId(level, 'fill'), 'line-width', osmW);
     map.setPaintProperty(rdLayerId(level, 'casing'), 'line-gap-width', rdW);
     map.setPaintProperty(rdLayerId(level, 'fill'), 'line-width', rdW);
-    map.setPaintProperty(rdLayerId(level, 'centre'), 'line-width', metricLineWidth(0.15, latitude, 0.75));
   }
+  for (const id of MARKING_LAYERS) map.setPaintProperty(id, 'line-width', markingWidth(latitude));
   map.setPaintProperty(RD_TAPER_CASING, 'line-gap-width', rdW);
   map.setPaintProperty(RD_TAPER_FILL, 'line-width', rdW);
   map.setPaintProperty(JUNCTION_MARKINGS, 'line-width', metricLineWidth(0.2, latitude, 1));
@@ -295,6 +309,7 @@ export interface NetworkAppearance {
   showOsmRoads: boolean;
   osmOpacity: number;
   customStyle: 'map' | 'design';
+  laneMarkings: boolean;
 }
 
 /** Colours/opacity for the chosen basemap and custom-road style. */
@@ -315,7 +330,10 @@ export function applyNetworkAppearance(map: MlMap, a: NetworkAppearance): void {
     map.setPaintProperty(rdLayerId(level, 'fill'), 'line-opacity', kindOpacity(level));
     map.setPaintProperty(rdLayerId(level, 'casing'), 'line-opacity', kindOpacity(level));
     map.setPaintProperty(rdLayerId(level, 'fill'), 'line-color', fill);
-    map.setLayoutProperty(rdLayerId(level, 'centre'), 'visibility', design ? 'visible' : 'none');
+  }
+  for (const id of MARKING_LAYERS) {
+    map.setLayoutProperty(id, 'visibility', a.laneMarkings ? 'visible' : 'none');
+    map.setPaintProperty(id, 'line-color', ['get', design ? 'designInk' : 'mapInk']);
   }
   map.setPaintProperty(RD_TAPER_FILL, 'line-color', fill);
   map.setPaintProperty(RD_TAPER_CASING, 'line-color', sat ? '#101418' : RD_MAP_CASING);

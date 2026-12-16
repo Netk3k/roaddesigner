@@ -107,6 +107,26 @@ simplified copies of real roads with different ids, so a real-road removal is
 re-applied per tile zoom (`osm.ts → zoomedEdits`): the matching low-zoom
 features are hidden at that data zoom and their remainders redrawn.
 
+### Lane markings (Phase 5)
+
+`core/network/laneMarkings.ts` builds each designed road's UK markings as
+geometry in the road's local metres: every line is the centreline offset by a
+distance that follows the cross-section at that point (`profileAt`, so lines
+converge through tapers), and dashes are cut in metres from `MARKING_SPEC`
+(lane lines, centre and warning lines, edge lines, broken edges). Dual
+carriageways get a wider nearside strip (the hard shoulder) and a narrow one
+by the reserve. `markingZones` (memoised per document) says where each road's
+lines change: from each junction's arms, stop lines (`stopLineDistance`) and
+roundabout radius, nothing inside the junction and warning lines on the
+approach; on the major road, edges broken across each side road's mouth on its
+side, and beside the reserve where roads cross; and, for a road ending on
+another with no junction, its lines stop where it runs onto it and the other
+road's edge is broken there. `networkData.markingFeatures` groups each road's
+lines into one multi-line per level and width (cached per road, tapers and
+zones) for the `rd-markings` source, drawn by `rd-markings-ground` (under the
+roundabout rings) and `rd-markings-bridge`, true to scale from zoom 16.5.
+Tunnels have none. Line colour is white, or grey on roads drawn near-white.
+
 ### Junctions
 
 A junction is a point plus settings. Its arms are found from the designed
