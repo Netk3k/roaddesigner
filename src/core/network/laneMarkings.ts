@@ -4,7 +4,7 @@ import {
 } from '../geometry/polyline';
 import { carriagewayWidth, reserveWidth } from '../roadPresets';
 import { baseLanes, ghostSpan, ghostWidth, laneLayout, lanesAcross, laneZoneSpans, type DirLanes, type Ghost } from './laneLayout';
-import type { DesignDocument, Road, StructureSpan } from '../types';
+import type { DesignDocument, LngLat, Road, StructureSpan } from '../types';
 import { classRank, isRoundabout, junctionShapesLngLat, roadsNear, stopLineDistance } from './junctionGeometry';
 import { profileAt, type RoadTapers } from './roadBlend';
 import { roadGeometry } from './roadGeometry';
@@ -228,6 +228,20 @@ export function markingZones(doc: Pick<DesignDocument, 'roads' | 'junctions'>): 
  */
 function mergeZones(roads: Road[], junctions: DesignDocument['junctions'], out: Map<string, MarkingZones>): void {
   const zonesOf = (id: string) => out.get(id) ?? (out.set(id, emptyZones()), out.get(id)!);
+  // Junctions by grid cell (about 55 m), so each road end only looks at those close by.
+  const CELL = 5e-4;
+  const jCells = new Map<string, DesignDocument['junctions']>();
+  for (const j of junctions) {
+    const k = `${Math.floor(j.position[0] / CELL)},${Math.floor(j.position[1] / CELL)}`;
+    const list = jCells.get(k);
+    if (list) list.push(j); else jCells.set(k, [j]);
+  }
+  const junctionsNear = (p: LngLat) => {
+    const x = Math.floor(p[0] / CELL), y = Math.floor(p[1] / CELL);
+    const found: DesignDocument['junctions'] = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) found.push(...(jCells.get(`${x + dx},${y + dy}`) ?? []));
+    return found;
+  };
   for (const a of roads) {
     const ga = roadGeometry(a);
     if (ga.length < 2) continue;
@@ -236,7 +250,7 @@ function mergeZones(roads: Road[], junctions: DesignDocument['junctions'], out: 
       const endXY = atEnd ? ga.xy[ga.xy.length - 1] : ga.xy[0];
       const endLL = ga.proj.toLngLat(endXY);
       // (A junction there draws its own lines.)
-      if (junctions.some((j) => { const q = ga.proj.toLocal(j.position); return Math.hypot(q[0] - endXY[0], q[1] - endXY[1]) < 20; })) continue;
+      if (junctionsNear(endLL).some((j) => { const q = ga.proj.toLocal(j.position); return Math.hypot(q[0] - endXY[0], q[1] - endXY[1]) < 20; })) continue;
       const targets: { id: string | null; xy: XY[]; cum: number[]; length: number; half: number }[] = [];
       for (const b of roadsNear(endLL, roads, 30)) {
         if (b === a) continue;

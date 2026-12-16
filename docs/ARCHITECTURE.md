@@ -348,6 +348,16 @@ crossing under the cursor on every mouse move, only considers the roads and map 
 roads a mouse move there took about 8.5 s of script before and about 15 ms after. Every tool now spends 15 ms or less
 on a mouse move with 120 roads.
 
+For large designs (hundreds to over a thousand roads) `roadsInBox` keeps a grid of the roads' bounding boxes
+(cells of 0.002°, about 220 m), built for a road list the second time that list is searched, so `junctionArms`,
+`junctionShapesLngLat` and `mergeZones` look at a few cells instead of every road; results come back in the
+list's order, so nothing downstream changes. `mergeZones` finds the junctions near a road end from a grid too.
+In the traffic network build (`sim/network/build.ts`), junction cuts and road ends skip lines whose bounding box
+is out of reach before measuring a distance, the road ends inside each roundabout come from a grid (visited in
+edge order, so the keys join exactly as before), and the crossing test between paths compares runs of four
+segments by their boxes before testing segments. With 1,128 roads an edit's script went from about 125 ms to
+about 40 ms and the network rebuild from about 350 ms to about 160 ms, with every result identical.
+
 ### Interaction tools
 
 Each tool implements `MapTool` (`activate`, `deactivate`, `onClick`,

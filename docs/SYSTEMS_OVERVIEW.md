@@ -10,7 +10,7 @@ do next. Measurements are from this review unless marked otherwise.
 | | |
 |---|---|
 | Code | ~20,900 lines of TypeScript / TSX / CSS in 101 files (React 19, MapLibre GL 6, Zustand 5, Vite 8) |
-| Unit tests | 259, all passing (28 files, ~10 s) |
+| Unit tests | 261, all passing (29 files, ~10 s) |
 | End-to-end checks | 212 in a real browser on real map data, all passing (Phase 2: 43, Phase 3: 44, Phase 4: 80, fixes before Phase 5: 14, Phase 5: 31) |
 | Type check | clean |
 | Dependencies | 6 runtime; `npm audit`: 0 vulnerabilities; all within a patch release of latest |
@@ -259,6 +259,41 @@ map tools works, but the panels haven't had an accessibility review.
 **Headroom.** At 1× rush hour on the largest area the worker uses about 6 % of
 one core (simulation plus frames); at 8× about 30 %. The remaining engine cost is memory
 access (reading the vehicle ahead), not arithmetic.
+
+**Large designs (after Phase 5).** A second pass measured big designs with
+heavy traffic: a grid of up to 1,128 designed roads and 576 junctions (signals,
+roundabouts, ghost islands) with a motorway and slip roads, over a real town
+at rush hour.
+
+| Measured | Before | After |
+|---|---|---|
+| Work per edit, 190 roads (tapers, marking zones, map features) | ~20 ms | ~12 ms |
+| Work per edit, 1,128 roads | ~125 ms | ~40 ms |
+| Traffic network rebuild after an edit, 190 / 1,128 roads (worker) | 63 / 347 ms | 35 / 160 ms |
+| Simulation, 480 vehicles over the town and 112 designed roads | 1.8 ms per simulated second (8× uses ~1.5 % of a core) | unchanged |
+| Two simulated hours at rush hour | step time flat, memory flat at ~30 MB | unchanged |
+
+What changed: searches for the roads near a junction or a road end used to
+scan every road (junctions × roads); they now use a grid of the roads'
+bounding boxes, built for the design's road list the second time it is
+searched. Road ends look only at junctions in nearby grid cells. The
+traffic network build skips lines whose bounding box is out of reach before
+measuring distances, finds the road ends inside each roundabout from a grid,
+and tests paths for crossings by runs of segments with their own boxes. Every
+one of these gives exactly the same result: a fingerprint of the traffic
+networks, marking zones, tapers, markings, footprints and a 150-second traffic
+run (two grids and a real town) is identical before and after, and
+`tests/designScale.test.ts` checks the index against a plain search and keeps
+a 600-road design under generous time limits.
+
+Also measured, needing no change: the map draws a big design as fast as a
+small one (with the same real map behind it, frame times match; the cost
+of a frame is the map itself, not the number of designed roads), edits are
+sent to the map as differences, and with live traffic the main thread spends
+under 1 % of its time in the app's own code (the vehicles are one instanced
+draw; the status display is throttled). In this test environment's
+software-rendered browser the frame rate is set by the renderer, so frame
+rates there say little about a real GPU.
 
 ## 10. Risks
 

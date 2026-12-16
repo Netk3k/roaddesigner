@@ -110,17 +110,43 @@ function bezier(p0: XY, d0: XY, p1: XY, d1: XY): XY[] {
   return out;
 }
 
+/** Whether segments ab and cd cross (strictly). */
 function segmentsIntersect(a: XY, b: XY, c: XY, d: XY): boolean {
-  const d1 = cross(sub(b, a), sub(c, a)), d2 = cross(sub(b, a), sub(d, a));
-  const d3 = cross(sub(d, c), sub(a, c)), d4 = cross(sub(d, c), sub(b, c));
-  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+  // (cross(b − a, c − a) and so on, written out: this runs millions of times.)
+  const bx = b[0] - a[0], by = b[1] - a[1], dx = d[0] - c[0], dy = d[1] - c[1];
+  const d1 = bx * (c[1] - a[1]) - by * (c[0] - a[0]), d2 = bx * (d[1] - a[1]) - by * (d[0] - a[0]);
+  if (!((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0))) return false;
+  const d3 = dx * (a[1] - c[1]) - dy * (a[0] - c[0]), d4 = dx * (b[1] - c[1]) - dy * (b[0] - c[0]);
+  return (d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0);
 }
 
-function linesCross(p: XY[], q: XY[]): boolean {
-  const box = (l: XY[]) => [Math.min(...l.map((v) => v[0])), Math.min(...l.map((v) => v[1])), Math.max(...l.map((v) => v[0])), Math.max(...l.map((v) => v[1]))];
-  const a = box(p), b = box(q);
-  if (a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1]) return false;
-  for (let i = 1; i < p.length; i++) for (let j = 1; j < q.length; j++) if (segmentsIntersect(p[i - 1], p[i], q[j - 1], q[j])) return true;
+type Box = [number, number, number, number];
+function boxOf(l: XY[], i0 = 0, i1 = l.length - 1): Box {
+  const b: Box = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let i = i0; i <= i1; i++) { const [x, y] = l[i]; if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; }
+  return b;
+}
+const apart = (a: Box, b: Box) => a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1];
+
+/** A line's bounding box, and its segments in runs of a few with their own boxes. */
+interface LineBoxes { box: Box; runs: { box: Box; i0: number; i1: number }[] }
+const RUN = 4;
+function lineBoxes(l: XY[]): LineBoxes {
+  const runs: LineBoxes['runs'] = [];
+  for (let i0 = 0; i0 < l.length - 1; i0 += RUN) { const i1 = Math.min(l.length - 1, i0 + RUN); runs.push({ box: boxOf(l, i0, i1), i0, i1 }); }
+  return { box: boxOf(l), runs };
+}
+
+/** Whether two lines cross: only segments in runs whose boxes overlap are tested. */
+function linesCross(p: XY[], q: XY[], a = lineBoxes(p), b = lineBoxes(q)): boolean {
+  if (apart(a.box, b.box)) return false;
+  for (const ra of a.runs) {
+    if (apart(ra.box, b.box)) continue;
+    for (const rb of b.runs) {
+      if (apart(ra.box, rb.box)) continue;
+      for (let i = ra.i0 + 1; i <= ra.i1; i++) for (let j = rb.i0 + 1; j <= rb.i1; j++) if (segmentsIntersect(p[i - 1], p[i], q[j - 1], q[j])) return true;
+    }
+  }
   return false;
 }
 
@@ -345,6 +371,18 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
       }
     }
   }
+  // Bounding boxes of the lines, so a point only measures its distance to the
+  // lines it could be near (exactly the same result: a line whose box is
+  // further than the tolerance can't be within it).
+  const lineBox = lines.map((L) => {
+    const b = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const [x, y] of L.xy) { if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; }
+    return b;
+  });
+  const outside = (i: number, P: XY, tol: number) => {
+    const b = lineBox[i];
+    return P[0] < b[0] - tol || P[0] > b[2] + tol || P[1] < b[1] - tol || P[1] > b[3] + tol;
+  };
   // Designed junctions: every road through them connects there.
   const junctionByKey = new Map<string, Junction>();
   const armsOf = new Map<string, JunctionArm[]>();
@@ -360,9 +398,11 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
     // the designed roads that end at it, as its arms say.)
     const round = isRoundabout(j);
     const overhead = isOverhead(j);
-    for (const L of lines) {
+    for (let li = 0; li < lines.length; li++) {
+      const L = lines[li];
       if (overhead && !L.roadId) continue;
       const tol = round ? Math.max(3, joinReach(j, halfWidth(L.spec))) : Math.max(3, halfWidth(L.spec) * 0.75);
+      if (outside(li, P, tol)) continue;
       const near = nearestOnLine(L.xy, P, L.cum);
       if (near.offset > tol) continue;
       if (L.roadId) {
@@ -391,9 +431,11 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
       if (keys.root(endKey).startsWith('J:')) continue;
       const P = end === 0 ? L.xy[0] : L.xy[L.xy.length - 1];
       let best: { L: WorkLine; along: number; d: number } | null = null;
-      for (const M of lines) {
+      for (let mi = 0; mi < lines.length; mi++) {
+        const M = lines[mi];
         if (M === L || (M.roadId && M.roadId === L.roadId)) continue;
         const tol = M.roadId ? halfWidth(M.spec) + 1 : Math.max(2, halfWidth(M.spec) * 0.75);
+        if (outside(mi, P, tol)) continue;
         const near = nearestOnLine(M.xy, P, M.cum);
         if (near.offset <= tol && (!best || near.offset < best.d)) best = { L: M, along: near.along, d: near.offset };
       }
@@ -428,12 +470,30 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
   // ran almost all the way round over the others: traffic on them could not
   // see each other, and the roundabout locked up.)
   const rings = new Map<string, { P: XY; r: number }>();
-  for (const j of doc.junctions) {
-    if (!isRoundabout(j) || isOverhead(j)) continue;
-    const P = proj.toLocal(j.position), key = `J:${j.id}`, r = j.roundaboutRadius;
-    rings.set(key, { P, r });
-    for (const ed of edges) {
-      for (const [k, p] of [[ed.a, ed.xy[0]], [ed.b, ed.xy[ed.xy.length - 1]]] as const) {
+  {
+    // Edge ends by grid cell, so each ring only looks at those near it (in the
+    // same order as the edges, so the keys join up exactly as they would).
+    const CELL = 50;
+    const ends = new Map<string, number[]>();
+    edges.forEach((ed, i) => {
+      for (const [e, p] of [[0, ed.xy[0]], [1, ed.xy[ed.xy.length - 1]]] as const) {
+        const k = `${Math.floor(p[0] / CELL)},${Math.floor(p[1] / CELL)}`;
+        const list = ends.get(k);
+        if (list) list.push(i * 2 + e); else ends.set(k, [i * 2 + e]);
+      }
+    });
+    for (const j of doc.junctions) {
+      if (!isRoundabout(j) || isOverhead(j)) continue;
+      const P = proj.toLocal(j.position), key = `J:${j.id}`, r = j.roundaboutRadius;
+      rings.set(key, { P, r });
+      const found: number[] = [];
+      for (let x = Math.floor((P[0] - r) / CELL); x <= Math.floor((P[0] + r) / CELL); x++) {
+        for (let y = Math.floor((P[1] - r) / CELL); y <= Math.floor((P[1] + r) / CELL); y++) found.push(...(ends.get(`${x},${y}`) ?? []));
+      }
+      found.sort((a, b) => a - b);
+      for (const code of found) {
+        const ed = edges[code >> 1];
+        const [k, p] = code & 1 ? [ed.b, ed.xy[ed.xy.length - 1]] : [ed.a, ed.xy[0]];
         // (Never another designed junction: each keeps its own node.)
         if (Math.hypot(p[0] - P[0], p[1] - P[1]) < r && !keys.root(k).startsWith('J:')) keys.union(key, k);
       }
@@ -474,9 +534,10 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
 
   // Control and junction mouth radius.
   const trims = edges.map(() => [0, 0]);
+  const junctionById = new Map(doc.junctions.map((x) => [x.id, x]));
   for (const nd of nodes) {
     const inc = nodeEdges[nd.id];
-    const j = nd.junctionId ? doc.junctions.find((x) => x.id === nd.junctionId) : undefined;
+    const j = nd.junctionId ? junctionById.get(nd.junctionId) : undefined;
     const maxHalf = Math.max(0, ...inc.map((x) => halfWidth(edges[x.edge].spec)));
     let control: NodeControl;
     let radius: number;
@@ -658,14 +719,16 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
 
   // Conflicts between paths that cross or merge into the same lane.
   const byNode = new Map<number, SimPath[]>();
-  for (const p of paths) byNode.set(p.node, [...(byNode.get(p.node) ?? []), p]);
+  for (const p of paths) { const list = byNode.get(p.node); if (list) list.push(p); else byNode.set(p.node, [p]); }
+  const pathBox = paths.map((p) => lineBoxes(p.line));
+  const cross2 = (p: SimPath, q: SimPath) => linesCross(p.line, q.line, pathBox[p.id], pathBox[q.id]);
   for (const ps of byNode.values()) {
     for (let a = 0; a < ps.length; a++) for (let b = a + 1; b < ps.length; b++) {
       const p = ps[a], q = ps[b];
       // Movements from one lane group only conflict on a roundabout, where an
       // inner lane leaving crosses the outer lane going round.
-      if (p.from === q.from && !(links[p.from].ring && p.fromLane !== q.fromLane && linesCross(p.line, q.line))) continue;
-      if ((p.to === q.to && p.toLane === q.toLane) || linesCross(p.line, q.line)) { p.conflicts.push(q.id); q.conflicts.push(p.id); }
+      if (p.from === q.from && !(links[p.from].ring && p.fromLane !== q.fromLane && cross2(p, q))) continue;
+      if ((p.to === q.to && p.toLane === q.toLane) || cross2(p, q)) { p.conflicts.push(q.id); q.conflicts.push(p.id); }
     }
   }
 

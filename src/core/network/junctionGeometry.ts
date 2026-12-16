@@ -105,7 +105,6 @@ export function armDirection(xy: XY[], cum: number[], along: number, sign: 1 | -
 export const bearingToDir = (b: number): XY => [Math.sin((b * Math.PI) / 180), Math.cos((b * Math.PI) / 180)];
 export const dirToBearing = (d: XY) => ((Math.atan2(d[0], d[1]) * 180) / Math.PI + 360) % 360;
 
-/** Arms of a junction from the designed roads passing through it plus captured real-world arms. */
 /** Lon/lat bounding box of each road's centreline (by control points, like its geometry). */
 const boxCache = new WeakMap<LngLat[], { curved: boolean; box: [number, number, number, number] }>();
 
@@ -134,12 +133,54 @@ export function roadsNear(at: LngLat, roads: Road[], metres = 60): Road[] {
 /** The roads whose bounding box comes within `metres` of a lon/lat box [west, south, east, north]. */
 export function roadsInBox(box: [number, number, number, number], roads: Road[], metres = 20): Road[] {
   const dLat = metres / 111320, dLng = dLat / Math.max(0.05, Math.cos((((box[1] + box[3]) / 2) * Math.PI) / 180));
-  return roads.filter((r) => {
+  const w = box[0] - dLng, s = box[1] - dLat, e = box[2] + dLng, n = box[3] + dLat;
+  const hit = (r: Road) => {
     const b = roadBox(r);
-    return b[0] <= box[2] + dLng && b[2] >= box[0] - dLng && b[1] <= box[3] + dLat && b[3] >= box[1] - dLat;
-  });
+    return b[0] <= e && b[2] >= w && b[1] <= n && b[3] >= s;
+  };
+  const index = roadIndex(roads);
+  if (!index) return roads.filter(hit);
+  // Candidates from the grid cells the box covers, back in the list's order.
+  const found = new Set<number>(index.big);
+  const x0 = Math.floor(w / INDEX_CELL), x1 = Math.floor(e / INDEX_CELL), y0 = Math.floor(s / INDEX_CELL), y1 = Math.floor(n / INDEX_CELL);
+  if ((x1 - x0 + 1) * (y1 - y0 + 1) > 400) return roads.filter(hit);
+  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (const i of index.cells.get(x * 100003 + y) ?? []) found.add(i);
+  return [...found].sort((a, b) => a - b).map((i) => roads[i]).filter(hit);
 }
 
+/**
+ * A grid of the roads' bounding boxes, for long road lists that are searched
+ * more than once (the design's roads, while the map and the markings are
+ * built): each search then looks at the roads in a few cells instead of all.
+ * A list is only indexed the second time it is searched, so one-off lists
+ * cost nothing extra.
+ */
+const INDEX_CELL = 0.002; // degrees: about 220 m north–south
+const roadIndexes = new WeakMap<Road[], { cells: Map<number, number[]>; big: number[] } | null>();
+function roadIndex(roads: Road[]): { cells: Map<number, number[]>; big: number[] } | null {
+  if (roads.length < 48) return null;
+  if (!roadIndexes.has(roads)) { roadIndexes.set(roads, null); return null; }
+  const have = roadIndexes.get(roads);
+  if (have) return have;
+  const cells = new Map<number, number[]>();
+  const big: number[] = [];
+  roads.forEach((r, i) => {
+    const b = roadBox(r);
+    const x0 = Math.floor(b[0] / INDEX_CELL), x1 = Math.floor(b[2] / INDEX_CELL), y0 = Math.floor(b[1] / INDEX_CELL), y1 = Math.floor(b[3] / INDEX_CELL);
+    // (A very long road goes on a list every search looks at.)
+    if (!Number.isFinite(x0) || (x1 - x0 + 1) * (y1 - y0 + 1) > 200) { big.push(i); return; }
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+      const k = x * 100003 + y;
+      const list = cells.get(k);
+      if (list) list.push(i); else cells.set(k, [i]);
+    }
+  });
+  const index = { cells, big };
+  roadIndexes.set(roads, index);
+  return index;
+}
+
+/** Arms of a junction from the designed roads passing through it plus captured real-world arms. */
 export function junctionArms(j: Junction, roads: Road[], proj = createLocalProjection(j.position)): JunctionArm[] {
   const arms: JunctionArm[] = [];
   const overhead = isOverhead(j);
