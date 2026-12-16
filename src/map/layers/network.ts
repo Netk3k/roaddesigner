@@ -5,6 +5,7 @@ import { OSM_VECTOR_SOURCE_ID } from '../../config/mapProviders';
 import { DEFAULT_ROAD_CASING, DEFAULT_ROAD_FILL, OSM_ROAD_CLASSES, OSM_ROAD_CLASS_WIDTHS, ROAD_CLASS_CASING, ROAD_CLASS_FILL, type OsmClassWidth } from '../../core/osmRoadClasses';
 import type { Basemap } from '../../core/types';
 import { metricLineWidth } from '../scale';
+import { OSM_MARKING_LAYERS, OSM_MARKING_MIN_ZOOM, osmMarkingFilters, osmMarkingLayers, osmMarkingScale } from './osmMarkings';
 
 /**
  * The road network rendering stack. Real roads (vector tiles) and designed
@@ -24,9 +25,9 @@ export const LABEL_SOURCE = 'rd-labels';
 export const MARKING_SOURCE = 'rd-markings';
 export const markingLayerId = (level: 'ground' | 'bridge') => `rd-markings-${level}`;
 export const MARKING_LAYERS = [markingLayerId('ground'), markingLayerId('bridge')];
-/** Carriageway bands of designed roads (Phase 5): verges, shoulders and strips, central reserve and barrier. */
+/** Carriageway bands of designed roads (Phase 5): shoulders and strips, central reserve and barrier. */
 export const BAND_SOURCE = 'rd-bands';
-/** Under the road surfaces: verges and the central reserve; its barrier; over the surface: shoulders and strips. */
+/** Under the road surfaces: the central reserve; its barrier; over the surface: shoulders and strips. */
 export const bandLayerId = (level: 'ground' | 'bridge', part: 'under' | 'barrier' | 'over') => `rd-bands-${level}-${part}`;
 export const BAND_LAYERS = (['ground', 'bridge'] as const).flatMap((l) => (['under', 'barrier', 'over'] as const).map((p) => bandLayerId(l, p)));
 
@@ -91,8 +92,11 @@ export const rdLayerId = (level: Level, part: 'casing' | 'fill') => `rd-${level}
 /** Tapers where a road blends into the next one: square-ended steps, so they join without beads. */
 export const RD_TAPER_CASING = 'rd-taper-casing';
 export const RD_TAPER_FILL = 'rd-taper-fill';
-export const OSM_TILE_ROAD_LAYERS = LEVELS.flatMap((l) => [osmLayerId(l, 'casing'), osmLayerId(l, 'fill')]);
-export const RD_FILL_LAYERS = [...LEVELS.map((l) => rdLayerId(l, 'fill')), RD_TAPER_FILL];
+/** The end of a road where it runs onto another road: drawn beneath the roads, so it stops at that road's edge. */
+export const RD_UNDER_FILL = 'rd-under-fill';
+/** Every layer drawn from the map data's roads (hidden ways are filtered out of each). */
+export const OSM_TILE_ROAD_LAYERS = [...LEVELS.flatMap((l) => [osmLayerId(l, 'casing'), osmLayerId(l, 'fill')]), ...OSM_MARKING_LAYERS];
+export const RD_FILL_LAYERS = [...LEVELS.map((l) => rdLayerId(l, 'fill')), RD_TAPER_FILL, RD_UNDER_FILL];
 export const JUNCTION_FILL = 'rd-junction-fill';
 export const JUNCTION_KERB = 'rd-junction-kerb';
 export const JUNCTION_ISLAND = 'rd-junction-island';
@@ -109,12 +113,15 @@ const onBridge: ExpressionSpecification = ['==', ['get', 'level'], 'bridge'];
 export const SELECTION_HALO = 'rd-selection';
 
 /** Base filter for each tile road layer; hidden OSM way ids are added on top. */
-export const OSM_LAYER_BASE_FILTERS: Record<string, FilterSpecification> = Object.fromEntries(
-  LEVELS.flatMap((l) => [
-    [osmLayerId(l, 'casing'), ['all', osmBase, brunnelIs(l)] as FilterSpecification],
-    [osmLayerId(l, 'fill'), ['all', osmBase, brunnelIs(l)] as FilterSpecification],
-  ]),
-);
+export const OSM_LAYER_BASE_FILTERS: Record<string, FilterSpecification> = {
+  ...Object.fromEntries(
+    LEVELS.flatMap((l) => [
+      [osmLayerId(l, 'casing'), ['all', osmBase, brunnelIs(l)] as FilterSpecification],
+      [osmLayerId(l, 'fill'), ['all', osmBase, brunnelIs(l)] as FilterSpecification],
+    ]),
+  ),
+  ...osmMarkingFilters((l) => ['all', osmBase, brunnelIs(l)] as FilterSpecification),
+};
 
 /**
  * Zoom of the tile data in use: the map data stops at z14 and is overzoomed
@@ -180,7 +187,7 @@ function bandLayers(level: 'ground' | 'bridge', part: 'under' | 'barrier' | 'ove
       paint: { 'line-color': BAND_COLOURS.map.barrier, 'line-width': barrierWidth(latitude), 'line-opacity': bandFade(1) },
     };
   }
-  const bands = part === 'under' ? ['verge', 'reserve'] : ['shoulder', 'strip'];
+  const bands = part === 'under' ? ['reserve'] : ['shoulder', 'strip'];
   return {
     id, type: 'fill', source: BAND_SOURCE, minzoom: MARKING_MIN_ZOOM,
     filter: ['all', onLevel, ['match', ['get', 'band'], bands, true, false]],
@@ -203,8 +210,9 @@ export function roadStackLayers(latitude: number): LayerSpecification[] {
     const casingColour = level === 'bridge' ? BRIDGE_CASING_COLOURS : ROAD_CASING_COLOURS;
     const dash = level === 'tunnel' ? { 'line-dasharray': [3, 2] } : {};
     const rdBase: ExpressionSpecification = ['all', ['==', ['geometry-type'], 'LineString'], brunnelIs(level), visibleAtZoom, atDataZoom];
-    const rdFilter: ExpressionSpecification = level === 'ground' ? ['all', rdBase, ['!', ['has', 'taper']]] : rdBase;
-    const taperFilter: ExpressionSpecification = ['all', rdBase, ['has', 'taper']];
+    const over: ExpressionSpecification = ['!', ['has', 'under']];
+    const rdFilter: ExpressionSpecification = level === 'ground' ? ['all', rdBase, ['!', ['has', 'taper']], over] : rdBase;
+    const taperFilter: ExpressionSpecification = ['all', rdBase, ['has', 'taper'], over];
     const taperLayout = { ...lineLayout, 'line-cap': 'butt' as const };
 
     if (level !== 'tunnel') out.push(bandLayers(level, 'under', latitude), bandLayers(level, 'barrier', latitude));
@@ -215,7 +223,8 @@ export function roadStackLayers(latitude: number): LayerSpecification[] {
         paint: { 'line-color': casingColour, 'line-width': casingPx, 'line-gap-width': osmW, ...dash },
       },
       {
-        id: rdLayerId(level, 'casing'), type: 'line', source: NETWORK_SOURCE, filter: rdFilter, layout,
+        // (Ends drawn beneath other roads keep their casing: it is under every fill.)
+        id: rdLayerId(level, 'casing'), type: 'line', source: NETWORK_SOURCE, filter: level === 'ground' ? ['all', rdBase, ['!', ['has', 'taper']]] : rdBase, layout,
         paint: { 'line-color': casingColour, 'line-width': casingPx, 'line-gap-width': rdW, ...dash },
       },
     );
@@ -234,6 +243,10 @@ export function roadStackLayers(latitude: number): LayerSpecification[] {
           id: JUNCTION_FILL, type: 'fill', source: JUNCTION_SOURCE, filter: ['all', ['==', ['get', 'part'], 'area'], visibleAtZoom],
           paint: { 'fill-color': ROAD_FILL_COLOURS, 'fill-antialias': true },
         },
+        {
+          id: RD_UNDER_FILL, type: 'line', source: NETWORK_SOURCE, filter: ['all', rdBase, ['has', 'under']], layout: taperLayout,
+          paint: { 'line-color': RD_MAP_FILL, 'line-width': rdW },
+        },
       );
     }
     out.push(
@@ -242,6 +255,8 @@ export function roadStackLayers(latitude: number): LayerSpecification[] {
         filter: OSM_LAYER_BASE_FILTERS[osmLayerId(level, 'fill')], layout,
         paint: { 'line-color': ROAD_FILL_COLOURS, 'line-width': osmW },
       },
+      // Real roads' lane markings, under the designed roads drawn over them.
+      ...(level === 'tunnel' ? [] : osmMarkingLayers(level, latitude, OSM_LAYER_BASE_FILTERS)),
       {
         id: rdLayerId(level, 'fill'), type: 'line', source: NETWORK_SOURCE, filter: rdFilter, layout,
         paint: { 'line-color': RD_MAP_FILL, 'line-width': rdW },
@@ -333,9 +348,14 @@ export function updateNetworkScale(map: MlMap, latitude: number): void {
     map.setPaintProperty(rdLayerId(level, 'fill'), 'line-width', rdW);
   }
   for (const id of MARKING_LAYERS) map.setPaintProperty(id, 'line-width', markingWidth(latitude));
+  for (const [id, s] of Object.entries(osmMarkingScale(latitude))) {
+    map.setPaintProperty(id, 'line-width', s.width);
+    map.setPaintProperty(id, 'line-offset', s.offset);
+  }
   for (const l of ['ground', 'bridge'] as const) map.setPaintProperty(bandLayerId(l, 'barrier'), 'line-width', barrierWidth(latitude));
   map.setPaintProperty(RD_TAPER_CASING, 'line-gap-width', rdW);
   map.setPaintProperty(RD_TAPER_FILL, 'line-width', rdW);
+  map.setPaintProperty(RD_UNDER_FILL, 'line-width', rdW);
   map.setPaintProperty(JUNCTION_MARKINGS, 'line-width', metricLineWidth(0.2, latitude, 1));
   map.setPaintProperty(JUNCTION_MEDIAN_GAP, 'line-width', metricLineWidth(['get', 'medianWidth'], latitude, 0, 3));
   map.setPaintProperty(JUNCTION_STOP_LINES, 'line-width', metricLineWidth(0.3, latitude, 1));
@@ -370,6 +390,10 @@ export function applyNetworkAppearance(map: MlMap, a: NetworkAppearance): void {
     map.setPaintProperty(rdLayerId(level, 'casing'), 'line-opacity', kindOpacity(level));
     map.setPaintProperty(rdLayerId(level, 'fill'), 'line-color', fill);
   }
+  for (const id of OSM_MARKING_LAYERS) {
+    map.setLayoutProperty(id, 'visibility', a.laneMarkings && osmOpacity > 0 ? 'visible' : 'none');
+    map.setPaintProperty(id, 'line-opacity', ['interpolate', ['linear'], ['zoom'], OSM_MARKING_MIN_ZOOM, 0, 17.3, 0.9 * osmOpacity]);
+  }
   for (const id of MARKING_LAYERS) {
     map.setLayoutProperty(id, 'visibility', a.laneMarkings ? 'visible' : 'none');
     map.setPaintProperty(id, 'line-color', ['get', design ? 'designInk' : 'mapInk']);
@@ -381,7 +405,7 @@ export function applyNetworkAppearance(map: MlMap, a: NetworkAppearance): void {
     map.setPaintProperty(bandLayerId(l, 'under'), 'fill-opacity', bandFade(['case', ['==', ['get', 'surface'], 'grass'], bc.grassOpacity, 1]));
     map.setPaintProperty(bandLayerId(l, 'barrier'), 'line-color', bc.barrier);
   }
-  map.setPaintProperty(RD_TAPER_FILL, 'line-color', fill);
+  for (const id of [RD_TAPER_FILL, RD_UNDER_FILL]) map.setPaintProperty(id, 'line-color', fill);
   map.setPaintProperty(RD_TAPER_CASING, 'line-color', sat ? '#101418' : RD_MAP_CASING);
   for (const id of [JUNCTION_FILL, JUNCTION_RING]) map.setPaintProperty(id, 'fill-color', design ? ['get', 'colour'] : ROAD_FILL_COLOURS);
   map.setPaintProperty(JUNCTION_MEDIAN_GAP, 'line-color', design ? ['get', 'colour'] : ROAD_FILL_COLOURS);

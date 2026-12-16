@@ -9,9 +9,9 @@ do next. Measurements are from this review unless marked otherwise.
 
 | | |
 |---|---|
-| Code | ~18,100 lines of TypeScript / TSX / CSS in 90 files (React 19, MapLibre GL 6, Zustand 5, Vite 8) |
-| Unit tests | 222, all passing (24 files, ~8 s) |
-| End-to-end checks | 195 in a real browser on real map data, all passing (Phase 2: 43, Phase 3: 44, Phase 4: 80, fixes before Phase 5: 13, Phase 5: 15) |
+| Code | ~20,900 lines of TypeScript / TSX / CSS in 101 files (React 19, MapLibre GL 6, Zustand 5, Vite 8) |
+| Unit tests | 243, all passing (26 files, ~10 s) |
+| End-to-end checks | 205 in a real browser on real map data, all passing (Phase 2: 43, Phase 3: 44, Phase 4: 80, fixes before Phase 5: 14, Phase 5: 24) |
 | Type check | clean |
 | Dependencies | 6 runtime; `npm audit`: 0 vulnerabilities; all within a patch release of latest |
 | Bundle | 1.5 MB app script (mostly MapLibre) + 0.5 MB MapLibre worker + 0.17 MB traffic worker |
@@ -92,9 +92,17 @@ roads are written to the map by difference, so only changed tiles redraw.
 **Health.** Good. The fillet and flare glitches from earlier phases are gone
 (flares on roundabouts were removed for that reason).
 
-**Phase 5 so far.** Lane markings and carriageway bands (verges, hard
-shoulders and strips, central reserve and barrier) are drawn from zoom 17;
-lane drops, junction hatching and export footprints are the remaining stages
+**Phase 5 so far.** Lane markings and carriageway bands (hard shoulders and
+strips, central reserve and barrier; the grass verges were taken out after
+the playtest) are drawn from zoom 17. Stage 3 added lane changes along a road
+(drawn, and driven by the simulation), smoother tapers into roads with fewer
+lanes, joining roads drawn beneath the road they join (no more slip roads
+capped in the middle of a carriageway), and lane markings on real roads from
+their class. Two traffic fixes from the playtest came with it: a roundabout
+placed over a real junction no longer builds overlapping ring links (which
+let a lorry get stuck and the ring lock up), and any road drawn into a dual
+carriageway like a slip road now merges into lane 1 at speed instead of
+waiting for every lane to be empty. Junction hatching and export footprints are the remaining stages
 (see PHASE5_PLAN.md).
 
 ## 5. Junctions
@@ -119,6 +127,8 @@ timings** (stages, green per road, all-red, cycle shown).
   roundabout becomes two arms; the **R’bout** tool places a roundabout with no
   roads, on the ground or **overhead** (on a bridge over the road beneath, for
   grade-separated interchanges), and roads drawn onto the ring snap to it.
+  The ring's road class can be chosen, and an overhead one can have a grass
+  island or an open middle showing the road beneath.
 
 ## 6. Traffic simulation
 

@@ -4,7 +4,9 @@ import { isNumberedClass } from '../../core/network/roadNumbers';
 import { addStructure, reverseRoadInDocument } from '../../core/network/roadOps';
 import { autoReserveSurface } from '../../core/network/roadBands';
 import { ROAD_CLASS_LABELS, ROAD_CLASS_ORDER, ROAD_PRESETS, ROAD_TYPE_ORDER, canBeDual } from '../../core/roadPresets';
-import type { Road, RoadClass, RoadTypeId, StructureSpan } from '../../core/types';
+import type { LaneChange, Road, RoadClass, RoadTypeId, StructureSpan } from '../../core/types';
+import { canChangeLanes, defaultLaneChange } from '../../core/network/laneLayout';
+import { newId } from '../../core/id';
 import { suggestRoadRef } from '../../map/designOps';
 import { getMapController } from '../../map/mapRegistry';
 import { useAppStore } from '../../state/store';
@@ -142,6 +144,8 @@ export function RoadPanel({ road, title = 'Road properties' }: { road: Road; tit
         </Field>
       </div>
 
+      <LaneChanges road={road} length={length} onChange={(laneChanges, key) => replace({ ...road, laneChanges }, key)} />
+
       <Structures road={road} length={length} onChange={(structures, key) => replace({ ...road, structures }, key)} />
 
       <dl className="readout">
@@ -183,6 +187,52 @@ function Structures({ road, length, onChange }: { road: Road; length: number; on
         </div>
       ))}
       <button className="btn small" onClick={addMiddle}>Add bridge mid-road</button>
+    </>
+  );
+}
+
+/**
+ * Lanes gained and dropped along the road: where (from the road's first
+ * point), which way's traffic, on which side and over how long a taper.
+ */
+function LaneChanges({ road, length, onChange }: { road: Road; length: number; onChange(c: LaneChange[], key?: string): void }) {
+  const p = road.properties;
+  if (!canChangeLanes(p)) return null;
+  const changes = road.laneChanges ?? [];
+  const oneWay = p.oneway && !p.dual;
+  const patch = (id: string, q: Partial<LaneChange>) =>
+    onChange(changes.map((c) => (c.id === id ? { ...c, ...q } : c)), `${road.id}:lanes:${id}`);
+  const add = () => onChange([...changes, defaultLaneChange(road, length, newId('lane'))]);
+  return (
+    <>
+      <div className="group-title">Lane changes</div>
+      {changes.length === 0 && <p className="help subtle">None. Add a climbing lane, or end a lane before a junction.</p>}
+      {changes.map((c) => (
+        <div className="lane-row" key={c.id} data-testid="lane-change-row">
+          <select data-testid="lane-change-delta" value={c.delta} onChange={(e) => patch(c.id, { delta: Number(e.target.value) as 1 | -1 })}>
+            <option value={1}>Lane added</option>
+            <option value={-1}>Lane ends</option>
+          </select>
+          <select data-testid="lane-change-side" value={c.side} title="Nearside: beside the verge; offside: beside the centre line or reserve" onChange={(e) => patch(c.id, { side: e.target.value as LaneChange['side'] })}>
+            <option value="nearside">Nearside</option>
+            <option value="offside">Offside</option>
+          </select>
+          {!oneWay && (
+            <select data-testid="lane-change-dir" value={c.dir} title="Which way's traffic" onChange={(e) => patch(c.id, { dir: e.target.value as LaneChange['dir'] })}>
+              <option value="forward">{p.dual ? 'Left carriageway' : 'Drawn direction'} →</option>
+              <option value="backward">← {p.dual ? 'Right carriageway' : 'Other direction'}</option>
+            </select>
+          )}
+          <label className="lane-num" title="Where the taper starts, as that traffic meets it (metres from the road's first point)">
+            at <NumberInput testId="lane-change-at" value={round(c.at)} min={0} max={round(length)} step={5} unit="m" onChange={(at) => patch(c.id, { at })} />
+          </label>
+          <label className="lane-num" title="Length of the taper">
+            over <NumberInput testId="lane-change-taper" value={round(c.taper)} min={5} max={500} step={5} unit="m" onChange={(taper) => patch(c.id, { taper })} />
+          </label>
+          <button className="btn small danger" title="Remove" onClick={() => onChange(changes.filter((x) => x.id !== c.id))}>×</button>
+        </div>
+      ))}
+      <button className="btn small" data-testid="lane-change-add" onClick={add}>Add lane change</button>
     </>
   );
 }

@@ -91,9 +91,13 @@ state of every system after Phase 4, see [SYSTEMS_OVERVIEW.md](SYSTEMS_OVERVIEW.
 ## Phase 5 – Lane-level rendering (in progress, see PHASE5_PLAN.md)
 - [x] Lane markings (edge lines, lane dividers, centre lines, warning lines,
       broken edges at side roads and merges) via metric line offsets
-- [x] Hard shoulders, hard strips, central reserve (grass or paved, with a
-      barrier) and verges as separate bands
-- Per-carriageway lane configuration (e.g. lane drops, climbing lanes)
+- [x] Hard shoulders, hard strips and central reserve (grass or paved, with a
+      barrier) as separate bands (verges taken out after the playtest)
+- [x] Per-carriageway lane configuration: lanes gained and dropped along a
+      road with tapers, drawn and driven; smoother tapers into roads with
+      fewer lanes; joining roads drawn beneath the road they join; lane
+      markings on real roads; roundabout ring class and open middle
+- Junction and merge markings (hatching, chevrons, ghost islands, arrows)
 - Polygon (footprint) generation for each road for accurate GIS export
 
 ## Phase 6 – Interchanges & network

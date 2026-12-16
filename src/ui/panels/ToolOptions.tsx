@@ -1,7 +1,7 @@
 import { formatLength } from '../../core/geometry/measure';
 import type { Plate } from '../../core/network/plates';
-import { ROAD_PRESETS, ROAD_TYPE_ORDER, canBeDual, createRoadProperties, reserveWidth } from '../../core/roadPresets';
-import type { RoadProperties, RoadTypeId } from '../../core/types';
+import { ROAD_CLASS_LABELS, ROAD_CLASS_ORDER, ROAD_PRESETS, ROAD_TYPE_ORDER, canBeDual, createRoadProperties, reserveWidth } from '../../core/roadPresets';
+import type { RoadClass, RoadProperties, RoadTypeId } from '../../core/types';
 import { getMapController } from '../../map/mapRegistry';
 import { useAppStore, type CrossingMode, type DrawMode, type RemoveMode } from '../../state/store';
 import { Check, Field, NumberInput, Segmented } from '../fields';
@@ -200,6 +200,17 @@ export function RoundaboutOptions() {
           ? 'Overhead: the ring sits on a bridge over the road beneath, which carries on underneath. Draw slip roads onto the ring to make an interchange.'
           : 'Ground: roads that run across the circle are cut at the ring and join it as arms.'}
       </p>
+      <Field label="Road class of the ring">
+        <select data-testid="rb-opt-class" value={o.roundaboutClass} onChange={(e) => set({ roundaboutClass: e.target.value as RoadClass | 'auto' })}>
+          <option value="auto">Same as the roads joining it</option>
+          {ROAD_CLASS_ORDER.map((c) => <option key={c} value={c}>{ROAD_CLASS_LABELS[c]}</option>)}
+        </select>
+      </Field>
+      {o.roundaboutOverhead && (
+        <Check testId="rb-opt-grass" checked={!o.roundaboutOpen} onChange={(v) => set({ roundaboutOpen: !v })}>
+          Grass island in the middle (off: open, the road beneath shows through)
+        </Check>
+      )}
     </div>
   );
 }

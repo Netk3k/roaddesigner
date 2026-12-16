@@ -29,6 +29,7 @@ export function exportRoadsGeoJSON(doc: DesignDocument): GeoJSON.FeatureCollecti
         id: road.id,
         ...props,
         structures: road.structures.map(({ kind, from, to }) => ({ kind, from, to })),
+        ...(road.laneChanges?.length ? { laneChanges: road.laneChanges.map(({ id: _id, ...c }) => c) } : {}),
         lengthMetres: Math.round(lineLength(line) * 100) / 100,
         source: 'roaddesigner',
       },
@@ -48,7 +49,7 @@ export function exportRoadsGeoJSON(doc: DesignDocument): GeoJSON.FeatureCollecti
     shapes.fills.forEach((f, i) =>
       features.push({
         type: 'Feature',
-        geometry: { type: 'Polygon', coordinates: [f.ring.map((p) => pos(toLL(p)))] },
+        geometry: { type: 'Polygon', coordinates: f.hole ? [f.ring.map((p) => pos(toLL(p))), f.hole.map((p) => pos(toLL(p)))] : [f.ring.map((p) => pos(toLL(p)))] },
         properties: { featureType: 'junction-area', junctionId: j.id, part: i, roadClass: f.roadClass, source: 'roaddesigner' },
       }));
   }

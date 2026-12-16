@@ -25,6 +25,7 @@ const consoleErrors = [];
 page.on('console', (m) => m.type() === 'error' && consoleErrors.push(m.text()));
 page.on('pageerror', (e) => consoleErrors.push(String(e)));
 page.on('dialog', (d) => d.accept());
+if (process.env.E2E_DEBUG) { page.on('crash', () => console.log('PAGE CRASH')); page.on('load', () => console.log('LOAD', new Error().stack.split('\n').length)); page.on('popup', () => console.log('POPUP')); page.on('download', (d) => console.log('DOWNLOAD', d.suggestedFilename())); page.on('framenavigated', (f) => f === page.mainFrame() && console.log('NAV', f.url())); }
 const hostStats = {};
 page.on('response', (r) => {
   const host = new URL(r.url()).host;
@@ -1040,7 +1041,7 @@ async function phase5() {
   check('Lane markings: follow an edit (four lanes: lane lines appear)', after > before + 2, `${before} → ${after} line pieces in view`);
   await shot('72-lane-markings-four-lanes');
 
-  // ---- Stage 2: carriageway bands (verges, hard shoulders and strips, central reserve and barrier) ----
+  // ---- Stage 2: carriageway bands (hard shoulders and strips, central reserve and barrier; no verges) ----
   const BAND_LAYERS = ['rd-bands-ground-under', 'rd-bands-ground-barrier', 'rd-bands-ground-over', 'rd-bands-bridge-under', 'rd-bands-bridge-barrier', 'rd-bands-bridge-over'];
   const bandsAt = (center, zoom) => page.evaluate(async ([c, z, layers]) => {
     const m = window.__roadDesigner.controller.map;
@@ -1052,10 +1053,10 @@ async function phase5() {
   const bfar = await bandsAt(at(0, -120), 15.5);
   check('Bands: not drawn when zoomed out', bfar.length === 0, JSON.stringify(bfar));
   const bm = await bandsAt(at(0, -120), 18.3);
-  check('Bands: a motorway has verges, hard shoulders, strips and a grass reserve with a barrier',
-    ['ground|verge|grass', 'ground|shoulder|paved', 'ground|strip|paved', 'ground|reserve|grass', 'ground|barrier|'].every((k) => bm.includes(k)), JSON.stringify(bm));
-  check('Bands: on the bridge a paved reserve and the shoulders, no verges',
-    bm.includes('bridge|reserve|paved') && bm.includes('bridge|shoulder|paved') && !bm.includes('bridge|verge|grass'), JSON.stringify(bm));
+  check('Bands: a motorway has hard shoulders, strips and a grass reserve with a barrier, and no verges',
+    !bm.some((k) => k.includes('verge')) && ['ground|shoulder|paved', 'ground|strip|paved', 'ground|reserve|grass', 'ground|barrier|'].every((k) => bm.includes(k)), JSON.stringify(bm));
+  check('Bands: on the bridge a paved reserve and the shoulders',
+    bm.includes('bridge|reserve|paved') && bm.includes('bridge|shoulder|paved'), JSON.stringify(bm));
   await shot('73-bands-motorway');
   // The reserve surface can be chosen in the road's properties.
   const mId = await page.evaluate(() => window.__roadDesigner.store.getState().history.present.roads[0].id);
@@ -1067,9 +1068,9 @@ async function phase5() {
   check('Bands: the reserve surface follows the road\'s setting (paved)', paved.includes('ground|reserve|paved') && !paved.includes('ground|reserve|grass'), JSON.stringify(paved));
   await page.selectOption('[data-testid=prop-reserve-surface]', 'auto');
   await page.evaluate(() => window.__roadDesigner.store.getState().selectRoad(null));
-  // A T-junction: verges along both roads, nothing of the side road's verge over the main road.
+  // A T-junction: the A road's hard strips, no green outline round either road.
   const bt = await bandsAt(at(0, 60), 18.5);
-  check('Bands: verges along an A road and a B road', bt.includes('ground|verge|grass'), JSON.stringify(bt));
+  check('Bands: strips along an A road, no verges round roads', bt.includes('ground|strip|paved') && !bt.some((k) => k.includes('verge')), JSON.stringify(bt));
   // Toggle in the layers menu (independent of the lane markings).
   await page.click('[data-testid=map-options]');
   await page.click('[data-testid=toggle-road-bands]');
@@ -1080,6 +1081,87 @@ async function phase5() {
   await page.click('[data-testid=map-options]');
   const bon = await bandsAt(at(0, -120), 18.3);
   check('Bands: and back on', bon.length > 0);
+
+  // ---- Stage 3: lane gains and drops, joins drawn beneath, real-road lanes, roundabout ring options ----
+  await page.evaluate((id) => window.__roadDesigner.store.getState().selectRoad(id), mId);
+  await page.waitForSelector('[data-testid=lane-change-add]');
+  await page.click('[data-testid=lane-change-add]');
+  await page.waitForSelector('[data-testid=lane-change-row]');
+  await page.selectOption('[data-testid=lane-change-delta] >> nth=0', '-1');
+  await page.selectOption('[data-testid=lane-change-side] >> nth=0', 'nearside');
+  await page.waitForTimeout(300);
+  const lc = await page.evaluate(() => window.__roadDesigner.store.getState().history.present.roads[0].laneChanges);
+  check('Lanes: a lane change added in the road panel (a lane ends, nearside)', lc?.length === 1 && lc[0].delta === -1 && lc[0].side === 'nearside', JSON.stringify(lc));
+  await page.evaluate(() => window.__roadDesigner.store.getState().selectRoad(null));
+  const drop = await rendered(at(-80, -120), 18.3);
+  check('Lanes: the lane that ends gets the wide lane-drop line', drop.widths.includes(0.3), JSON.stringify(drop));
+  await shot('74-lane-drop');
+  // Undo puts the lanes back (the edits to one change coalesce: undo them, then the add).
+  await page.click('[data-testid=undo]');
+  await page.click('[data-testid=undo]');
+  await page.waitForTimeout(300);
+  check('Lanes: undo removes the lane change', !(await page.evaluate(() => window.__roadDesigner.store.getState().history.present.roads[0].laneChanges?.length)));
+
+  // A slip road merging into the motorway: its end is drawn beneath the carriageway, not over it.
+  await page.evaluate(({ s }) => {
+    const st = window.__roadDesigner.store.getState();
+    st.addRoad(s, 'slip', { curved: true, roadClass: 'motorway' });
+    st.selectRoad(null);
+  }, { s: [at(-300, -60), at(-150, -100), at(-30, -111.4)] });
+  const under = await page.evaluate(async (c) => {
+    const m = window.__roadDesigner.controller.map;
+    m.jumpTo({ center: c, zoom: 18.3, bearing: 0, pitch: 0 });
+    await new Promise((r) => m.once('idle', r));
+    const order = m.getStyle().layers.map((l) => l.id);
+    return { n: m.queryRenderedFeatures({ layers: ['rd-under-fill'] }).length, below: order.indexOf('rd-under-fill') < order.indexOf('osm-ground-fill') && order.indexOf('rd-under-fill') < order.indexOf('rd-ground-fill') };
+  }, at(-40, -110));
+  check('Joins: a slip road’s end where it meets the motorway is drawn beneath it', under.n > 0 && under.below, JSON.stringify(under));
+  await shot('75-slip-join');
+
+  // Real roads: lane markings from the map data (the A453 nearby), following the lane-markings toggle.
+  const realMarks = () => page.evaluate(async () => {
+    const m = window.__roadDesigner.controller.map;
+    m.jumpTo({ center: [-1.7970, 52.5820], zoom: 18.3, bearing: 0, pitch: 0 });
+    await new Promise((r) => m.once('idle', r));
+    const ids = m.getStyle().layers.map((l) => l.id).filter((id) => id.startsWith('osm-ground-marking-'));
+    return [...new Set(m.queryRenderedFeatures({ layers: ids }).map((f) => f.layer.id.replace('osm-ground-marking-', '')))].sort();
+  });
+  const rm = await realMarks();
+  check('Real roads: edge and centre lines on a real A road', rm.includes('edge-left') && rm.includes('edge-right') && rm.some((k) => k.startsWith('centre')), JSON.stringify(rm));
+  await shot('76-real-road-lanes');
+  await page.click('[data-testid=map-options]');
+  await page.click('[data-testid=toggle-lane-markings]');
+  const rmOff = await realMarks();
+  await page.click('[data-testid=toggle-lane-markings]');
+  await page.click('[data-testid=map-options]');
+  check('Real roads: lane markings follow the layers-menu toggle', rmOff.length === 0, JSON.stringify(rmOff));
+
+  // Roundabout tool: an overhead roundabout of a chosen class with an open middle.
+  await page.click('[data-testid=tool-roundabout]');
+  await page.click('[data-testid=rb-opt-level-overhead]');
+  await page.selectOption('[data-testid=rb-opt-class]', 'trunk');
+  await page.waitForSelector('[data-testid=rb-opt-grass]');
+  await page.uncheck('[data-testid=rb-opt-grass]');
+  await jump(at(250, -120), 17.5);
+  const nj = (await docState()).junctions.length;
+  await clickLL(at(250, -120));
+  await page.waitForFunction((n) => window.__roadDesigner.store.getState().history.present.junctions.length === n + 1, nj);
+  const rb = await page.evaluate(() => { const js = window.__roadDesigner.store.getState().history.present.junctions; const j = js[js.length - 1]; return { overhead: j.overhead, ringClass: j.ringClass, island: j.island, id: j.id }; });
+  await waitIdle();
+  const rbDrawn = await page.evaluate((id) => {
+    const m = window.__roadDesigner.controller.map;
+    const ring = m.queryRenderedFeatures({ layers: ['rd-junction-ring-bridge'] }).filter((f) => f.properties.junctionId === id);
+    const island = m.queryRenderedFeatures({ layers: ['rd-junction-island-bridge'] }).filter((f) => f.properties.junctionId === id);
+    return { ring: ring.length, cls: ring[0]?.properties.class, island: island.length };
+  }, rb.id);
+  check('Roundabout tool: overhead, trunk-class ring, open middle (no grass island)',
+    rb.overhead === true && rb.ringClass === 'trunk' && rb.island === 'open' && rbDrawn.ring > 0 && rbDrawn.cls === 'trunk' && rbDrawn.island === 0, JSON.stringify({ rb, rbDrawn }));
+  await shot('77-roundabout-open');
+  await page.check('[data-testid=junction-island-grass]');
+  await page.waitForTimeout(300);
+  const withGrass = await page.evaluate((id) => window.__roadDesigner.controller.map.queryRenderedFeatures({ layers: ['rd-junction-island-bridge'] }).filter((f) => f.properties.junctionId === id).length, rb.id);
+  check('Roundabout: the grass island can be put back in the junction panel', withGrass > 0, `${withGrass}`);
+  await page.click('[data-testid=tool-select]');
 }
 
 async function fixes() {

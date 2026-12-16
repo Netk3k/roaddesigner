@@ -21,6 +21,11 @@ export interface RoadSpec {
   dual: boolean;
   /** Lanes in each direction of travel (for a one-way road: all its lanes). */
   lanesPerDir: number;
+  /** A designed road whose directions differ (a lane gained or dropped in one): lanes against the line's direction. */
+  lanesBack?: number;
+  /** With lanesBack: how far each direction's carriageway centre is from the centreline (left of it, right of it). */
+  offF?: number;
+  offB?: number;
   laneWidth: number;
   /** Total paved width of the road (both carriageways and the reserve for a dual). */
   width: number;

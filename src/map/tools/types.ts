@@ -22,6 +22,9 @@ export interface SnapResult {
   dualJoin?: 'both' | 'one';
   /** The road snapped to is a slip road. */
   ramp?: boolean;
+  /** Snapped onto a real road: its centreline near the point, and half its drawn width (m). */
+  osmLine?: LngLat[];
+  osmHalfWidth?: number;
 }
 
 export interface ToolContext {

@@ -355,6 +355,46 @@ describe('traffic discipline', () => {
     expect(e.counters.arrived).toBeGreaterThan(450);
   }, 60000);
 
+  it('a roundabout placed over a real junction: one ring, in order, and nobody is held on it', () => {
+    // The junctions the roundabout swallows used to be left inside the ring as
+    // nodes of their own: their roads became extra arms out of order, whose
+    // ring links ran almost all the way round over the others. Traffic on them
+    // could not see each other (a car drawn through a lorry), and the ring
+    // locked up behind a lorry that joining traffic kept cutting up.
+    const tiles: TileKey[] = [];
+    for (const x of [7958, 7959, 7960]) for (const y of [5536, 5537, 5538]) tiles.push({ x, y });
+    const osmRoads = tiles.flatMap((t) => decodeTileRoads(fs.readFileSync(new URL(`./fixtures/tiles/14_${t.x}_${t.y}.pbf`, import.meta.url)), t));
+    const bounds = tilesBounds(tiles);
+    const origin: LngLat = [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2];
+    const at = (position: LngLat, R: number, I: number) => {
+      const j = junction('rb', 0, 0, { position, control: 'roundabout', roundaboutRadius: R, islandRadius: I });
+      return buildRoadGraph({ origin, bounds, osmRoads, doc: { roads: [], junctions: [j], osmEdits: [] } });
+    };
+    const spots: LngLat[] = [[-5.140126, 50.270382], [-5.140373, 50.270461], [-5.134397, 50.26886], [-5.119283, 50.265227]];
+    for (const position of spots) for (const [R, I] of [[25, 14], [40, 28]]) {
+      const g = at(position, R, I);
+      const ring = g.links.filter((l) => l.ring && g.nodes[l.from].junctionId === 'rb');
+      const round = ring.reduce((a, l) => a + l.length, 0);
+      expect(Math.abs(round - Math.PI * (R + I))).toBeLessThan(2); // once round, no more
+      for (const l of ring) expect(l.length).toBeLessThan(Math.PI * (R + I) * 0.6);
+    }
+    // Busy, with lorries: nobody on the ring waits there for long.
+    const g = at(spots[1], 25, 14);
+    const e = new TrafficEngine(g, { seed: 2, density: 2 });
+    e.populate();
+    let longest = 0, conflicts = 0;
+    for (let k = 0; k < 6000; k++) {
+      e.step();
+      if (k % 5 === 0) conflicts += junctionCollisions(e, g);
+      for (const v of e.vehicles) {
+        const L = g.links[v.onPath ? g.paths[v.path].from : v.link];
+        if (L.ring && g.nodes[L.from].junctionId === 'rb') longest = Math.max(longest, v.wait);
+      }
+    }
+    expect(conflicts).toBe(0);
+    expect(longest).toBeLessThan(30);
+  }, 60000);
+
   it('joins a motorway from a slip road at speed, without stopping or touching anyone', () => {
     const bounds: [number, number, number, number] = [...ll(-2600, -800), ...ll(2600, 800)] as [number, number, number, number];
     // A slip drawn to the motorway's centreline, as the drawing tool stores it.
@@ -391,6 +431,48 @@ describe('traffic discipline', () => {
     expect(stopped / merged.size).toBeLessThan(0.15);
     expect(speed / merged.size).toBeGreaterThan(40 * 0.447); // joins at over 40 mph
     expect(overlaps).toBe(0);
+  }, 60000);
+
+  it('any road drawn into a motorway the way a slip road is joins it like one: at speed, into lane 1, without waiting for an empty road', () => {
+    // (Only slip roads used to be steered beside lane 1: an A road drawn to
+    // the motorway's centreline joined across all its lanes, and its drivers
+    // waited for every lane to be empty.)
+    const bounds: [number, number, number, number] = [...ll(-2600, -800), ...ll(2600, 800)] as [number, number, number, number];
+    for (const [type, patch] of [['a-road', {}], ['a-primary', { oneway: true, lanes: 2 }]] as const) {
+      const g = buildRoadGraph({ origin: O, bounds, osmRoads: [], doc: doc([
+        road('m', [[-2500, 0], [2500, 0]], 'motorway', { dual: true }),
+        road('a', [[1500, -60], [600, -40], [0, 0]], type, patch),
+      ]) });
+      const aL = new Set(g.links.filter((l) => l.spec.refId === 'a').map((l) => l.id));
+      const joins = g.paths.filter((q) => aL.has(q.from) && g.links[q.to].spec.refId === 'm');
+      expect(joins.length).toBeGreaterThan(0);
+      for (const q of joins) {
+        expect(q.toLane).toBe(0);
+        expect(q.conflicts.every((c) => g.paths[c].toLane === 0 && g.paths[c].to === q.to)).toBe(true);
+      }
+      const jset = new Set(joins.map((q) => q.id));
+      const e = new TrafficEngine(g, { seed: 3, density: 1 });
+      e.populate();
+      const slowest = new Map<number, number>();
+      const merged = new Set<number>();
+      let stopped = 0, speed = 0, overlaps = 0;
+      for (let k = 0; k < 6000; k++) {
+        e.step();
+        for (const v of e.vehicles) {
+          if (!v.onPath && aL.has(v.link) && g.links[v.link].length - v.s < 120 && g.links[v.route[v.ri + 1]]?.spec.refId === 'm') slowest.set(v.id, Math.min(slowest.get(v.id) ?? 99, v.v));
+          if (v.onPath && jset.has(v.path) && !merged.has(v.id)) {
+            merged.add(v.id);
+            if ((slowest.get(v.id) ?? v.v) < 1) stopped++;
+            speed += v.v;
+          }
+        }
+        if (k % 5 === 0) overlaps += junctionCollisions(e, g);
+      }
+      expect(merged.size).toBeGreaterThan(20);
+      expect(stopped / merged.size).toBeLessThan(0.15);
+      expect(speed / merged.size).toBeGreaterThan(40 * 0.447);
+      expect(overlaps).toBe(0);
+    }
   }, 60000);
 });
 

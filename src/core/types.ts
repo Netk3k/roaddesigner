@@ -71,17 +71,51 @@ export interface StructureSpan {
   to: number;
 }
 
+/**
+ * A lane gained or dropped part-way along a road (a climbing lane, a lane
+ * dropped at a junction), for one direction of travel.
+ */
+export interface LaneChange {
+  id: string;
+  /** Distance along the road (m, from its first point) where the taper starts, as that traffic meets it. */
+  at: number;
+  /** 'forward': traffic in the drawing direction (the left carriageway of a dual road); 'backward': against it. */
+  dir: 'forward' | 'backward';
+  /** +1: a lane is added; -1: a lane ends. */
+  delta: 1 | -1;
+  /** Where the lane is added or ends: beside the verge (nearside) or beside the centre / reserve (offside). */
+  side: 'nearside' | 'offside';
+  /** Length of the taper (m) over which the road widens or narrows. */
+  taper: number;
+}
+
 export interface Road {
   id: string;
   /** Editable source geometry. The rendered centreline is derived from these. */
   controlPoints: LngLat[];
   properties: RoadProperties;
   structures: StructureSpan[];
+  /** Lanes gained and dropped along the road (Phase 5); none when absent. */
+  laneChanges?: LaneChange[];
   /**
    * A real road made editable ("upgraded"): the OSM way it replaces. The real
    * side roads that met it there keep meeting it.
    */
   upgradedFrom?: number;
+  /**
+   * Ends joined onto a real road (a slip road merging into it, say): that
+   * road there, so the end is drawn under it and stops at its edge.
+   */
+  joins?: { start?: RealRoadJoin; end?: RealRoadJoin };
+}
+
+/** A real road where a designed road's end joins it. */
+export interface RealRoadJoin {
+  osmId: number;
+  /** The real road's centreline near the join. */
+  line: LngLat[];
+  /** Half its drawn width (m). */
+  halfWidth: number;
 }
 
 export type JunctionControl = 'priority' | 'signals' | 'roundabout' | 'mini-roundabout';
@@ -129,6 +163,10 @@ export interface Junction {
    * grade-separated interchange): only roads that end at its ring join it.
    */
   overhead?: boolean;
+  /** Roundabout: the class of road its ring is (colour, casing). Absent: that of its busiest arm. */
+  ringClass?: RoadClass;
+  /** Roundabout: 'open' leaves the middle open (an overhead one shows the road beneath); absent: a grass island. */
+  island?: 'grass' | 'open';
 }
 
 export interface SignalTimings {

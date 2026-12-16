@@ -122,6 +122,15 @@ export async function finishNewRoad(map: MlMap, input: NewRoadInput): Promise<st
   }
   if (props.ref) props.name = '';
   let road: Road = { id, controlPoints: points, properties: props, structures: [] };
+  // Ends on a real road (a slip road merging into it, say): keep that road's line there, so
+  // the end is drawn under it and stops at its edge.
+  const joins: NonNullable<Road['joins']> = {};
+  snaps.forEach((snap, i) => {
+    if (snap?.kind === 'osm' && snap.osmLine && snap.osmLine.length >= 2 && snap.osmHalfWidth) {
+      joins[i === 0 ? 'start' : 'end'] = { osmId: Number(snap.targetId), line: snap.osmLine, halfWidth: snap.osmHalfWidth };
+    }
+  });
+  if (joins.start || joins.end) road = { ...road, joins };
   if (roadGeometry(road).length < 1) return null;
 
   // Crossings with other roads: bridge over, tunnel under, or junction.
@@ -246,7 +255,11 @@ export async function placeRoundabout(map: MlMap, position: LngLat): Promise<str
     // At ground level the roads here meet it at grade; overhead, they pass beneath.
     const roads = overhead ? d.roads : atGradeAt(d.roads, position, R);
     const base = withDefaultRadius(newJunction(position, arms), roads);
-    created = { ...base, control: 'roundabout', roundaboutRadius: R, islandRadius: island, ...(overhead ? { overhead: true } : {}) };
+    created = {
+      ...base, control: 'roundabout', roundaboutRadius: R, islandRadius: island, ...(overhead ? { overhead: true } : {}),
+      ...(o.roundaboutClass !== 'auto' ? { ringClass: o.roundaboutClass } : {}),
+      ...(overhead && o.roundaboutOpen ? { island: 'open' as const } : {}),
+    };
     return { ...d, roads, junctions: [...d.junctions, created] };
   });
   const j = created as Junction | null;

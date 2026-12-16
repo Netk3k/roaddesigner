@@ -1,4 +1,4 @@
-import { OSM_ROAD_CLASS_WIDTHS } from '../osmRoadClasses';
+import { OSM_ROAD_CLASS_WIDTHS, mapColour } from '../osmRoadClasses';
 import { createLocalProjection, type LocalProjection } from '../geometry/projection';
 import {
   add, angleOf, arc, cross, dist, norm, perp, pointAt, nearestOnLine, scale, sub, type XY,
@@ -42,7 +42,7 @@ export interface JunctionShapes {
    * `onTop`, over them (the roundabout circulatory carriageway, which roads
    * running into the junction must not show through).
    */
-  fills: { ring: XY[]; roadClass: string; colour: string; onTop?: boolean }[];
+  fills: { ring: XY[]; roadClass: string; colour: string; onTop?: boolean; hole?: XY[] }[];
   /** Breaks in a dual carriageway's central reserve where other roads cross it. */
   medianGaps: { line: XY[]; roadClass: string; colour: string; medianWidth: number }[];
   /** Kerb lines, drawn with the road casings. */
@@ -207,8 +207,11 @@ export function buildJunctionShapes(j: Junction, arms: JunctionArm[]): JunctionS
   if (j.control === 'roundabout') {
     const R = Math.max(j.roundaboutRadius, (major?.halfWidth ?? 4) + 4);
     const island = Math.min(j.islandRadius, R - 4);
-    const ringClass = major?.roadClass ?? 'minor';
-    shapes.fills.push({ ring: closed(arc(C, R, 0, TWO_PI)), roadClass: ringClass, colour: major?.colour ?? '#ffffff', onTop: true });
+    const ringClass = j.ringClass ?? major?.roadClass ?? 'minor';
+    const colour = j.ringClass && j.ringClass !== major?.roadClass ? mapColour(j.ringClass) : major?.colour ?? mapColour(ringClass);
+    // An open middle: the ring is a band round it, and whatever is beneath shows through.
+    const open = j.island === 'open' && island > 0.5;
+    shapes.fills.push({ ring: closed(arc(C, R, 0, TWO_PI)), roadClass: ringClass, colour, onTop: true, ...(open ? { hole: closed(arc(C, island, 0, TWO_PI)).reverse() } : {}) });
     shapes.kerbs.push(arc(C, R, 0, TWO_PI));
     // (No entry/exit flares: the arms simply run into the ring, which is drawn over them.)
     for (const arm of arms) {
@@ -216,7 +219,7 @@ export function buildJunctionShapes(j: Junction, arms: JunctionArm[]): JunctionS
     }
     if (island > 0.5) {
       const ring = closed(arc(C, island, 0, TWO_PI));
-      shapes.islands.push({ ring, painted: false });
+      if (!open) shapes.islands.push({ ring, painted: false });
       shapes.islandKerbs.push(ring);
     }
     return shapes;

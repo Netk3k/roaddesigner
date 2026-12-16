@@ -339,13 +339,22 @@ describe('a dual carriageway tapering into a single road', () => {
     const single = road('s', [[0, 0], [300, 0]], 'a-primary');
     const d = doc([dual, single]);
     const g = build(d);
-    const ys = linksOf(g, 'd').map((l) => l.line);
-    expect(ys).toHaveLength(2);
+    const ls = linksOf(g, 'd');
+    const ys = ls.map((l) => l.line);
+    // Each carriageway's second lane ends part-way along the taper: two sections each way, two lanes then one.
+    expect(ys).toHaveLength(4);
+    expect(ls.map((l) => l.lanes).sort()).toEqual([1, 1, 2, 2]);
     const sWidth = single.properties.width;
-    for (const line of ys) {
+    const nearJoint = ys.filter((line) => line.some((p) => Math.abs(p[0]) < 15));
+    const farOut = ys.filter((line) => line.some((p) => p[0] < -300));
+    expect(nearJoint).toHaveLength(2);
+    expect(farOut).toHaveLength(2);
+    for (const line of nearJoint) {
       // Near the joint: on the single road's lane for its direction (±width/4), not out at the dual's offset.
       const end = line.find((p) => Math.abs(p[0]) < 15)!;
       expect(Math.abs(Math.abs(end[1]) - sWidth / 4)).toBeLessThan(1.2);
+    }
+    for (const line of farOut) {
       // Far from it: the dual's own carriageway offset.
       const far = line.find((p) => p[0] < -300)!;
       expect(Math.abs(far[1])).toBeGreaterThan(sWidth / 4 + 2);

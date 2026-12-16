@@ -88,7 +88,7 @@ describe('class blending along a route', () => {
     expect(t.get('m')?.end?.link.roadClass).toBe('minor');
     expect(t.get('m')?.start).toBeUndefined();
     expect(t.has('c')).toBe(false);
-    expect(tapersInto({ width: 7.3, dual: false, reserve: 0, roadClass: 'trunk', colour: '' }, { width: 7.3, dual: false, reserve: 0, roadClass: 'secondary', colour: '' })).toBe(true);
+    expect(tapersInto({ width: 7.3, dual: false, reserve: 0, lanes: 1, roadClass: 'trunk', colour: '' }, { width: 7.3, dual: false, reserve: 0, lanes: 1, roadClass: 'secondary', colour: '' })).toBe(true);
   });
   it('converges a dual onto the single road and fades its colour', () => {
     const m = road('m', [[0, 0], [300, 0]], 'motorway', true);
@@ -97,9 +97,9 @@ describe('class blending along a route', () => {
     const far = profileAt(m, 10, 300, tapers);
     const joint = profileAt(m, 300, 300, tapers);
     expect(far.mix).toBe(0);
-    expect(far.width).toBeCloseTo(carriagewayWidth(m.properties));
-    expect(joint.offset).toBeCloseTo(0);
-    expect(joint.width).toBeCloseTo(c.properties.width);
+    expect(far.cw[0].width).toBeCloseTo(carriagewayWidth(m.properties));
+    expect(joint.cw[0].offset).toBeCloseTo(0);
+    expect(joint.cw[0].width).toBeCloseTo(c.properties.width);
     expect(joint.mix).toBeCloseTo(1);
     // Drawn: both carriageways end on the centreline, in the country road's colour.
     const lines = carriageways(m, tapers);

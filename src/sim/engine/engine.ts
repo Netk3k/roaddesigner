@@ -1129,10 +1129,17 @@ export class TrafficEngine {
     // Courtesy: after waiting a while, pull out in front of slow traffic
     // that can comfortably stop for us (it sees us and waits).
     // (Not on a roundabout: circulating traffic keeps its priority.)
-    if (v.wait > 6 && w.v < 6 && !this.graph.links[Q.from].ring && d > (w.v * w.v) / (2 * w.p.brake) + w.p.minGap + 2) return false;
+    const ring = this.graph.links[Q.from].ring;
+    if (v.wait > 6 && w.v < 6 && !ring && d > (w.v * w.v) / (2 * w.p.brake) + w.p.minGap + 2) return false;
+    // ...except, after a long wait, from one crawling round a jammed ring
+    // (someone lets you in), so an entry is never shut out for good.
+    if (ring && v.wait > 25 && w.v < 3 && w.v > 0.3 && d > (w.v * w.v) / (2 * w.p.brake) + w.p.minGap + 4) return false;
     // A vehicle that has been waiting at its line for a while to cross isn't about
     // to go; one waiting to merge wants the same room we do, and goes first.
-    if (w.v < 1.5) return d < 3 && (merge || w.wait < 2);
+    // (On a roundabout, anyone queued on the ring just short of the entry keeps
+    // their priority: a long lorry stopped a few metres back used to be cut up
+    // by every joining car, and waited there for good while the ring jammed.)
+    if (w.v < 1.5) return d < (ring ? 4 + w.p.minGap * 2 : 3) && (merge || w.wait < 2);
     // Joining a moving stream: fit into a gap rather than wait for an empty road.
     return merge ? this.mergeThreat(v, myRest, w, d + Q.length) : d / w.v < 4.5;
   }

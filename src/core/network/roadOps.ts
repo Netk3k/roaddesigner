@@ -1,6 +1,6 @@
 import { newId } from '../id';
 import { mergeIntervals, complement, pointAt, crossings as lineCrossings, type Interval, type XY } from '../geometry/polyline';
-import type { DesignDocument, LngLat, Road, StructureSpan } from '../types';
+import type { DesignDocument, LaneChange, LngLat, Road, StructureSpan } from '../types';
 import { controlPointDistances, roadGeometry } from './roadGeometry';
 
 /**
@@ -32,6 +32,8 @@ export function removeRoadIntervals(road: Road, intervals: Interval[], minPiece 
       controlPoints,
       properties: { ...road.properties },
       structures: shiftSpans(road.structures, a, b),
+      ...withLaneChanges(road.laneChanges, a, b),
+      ...withJoins(road.joins, a <= 0.25, b >= g.length - 0.25),
     };
   });
 }
@@ -41,6 +43,23 @@ function shiftSpans(spans: StructureSpan[], a: number, b: number): StructureSpan
     .map((s) => ({ ...s, from: Math.max(s.from, a) - a, to: Math.min(s.to, b) - a }))
     .filter((s) => s.to - s.from > 0.5)
     .map((s, i) => ({ ...s, id: i === 0 ? s.id : newId('span') }));
+}
+
+/** Joins onto real roads at the ends a piece keeps. */
+function withJoins(joins: Road['joins'], start: boolean, end: boolean): Pick<Road, 'joins'> {
+  const kept = { ...(start && joins?.start ? { start: joins.start } : {}), ...(end && joins?.end ? { end: joins.end } : {}) };
+  return kept.start || kept.end ? { joins: kept } : {};
+}
+
+/** Lane changes that lie wholly inside the piece [a, b] of a road, measured from its start. */
+function withLaneChanges(changes: LaneChange[] | undefined, a: number, b: number): Pick<Road, 'laneChanges'> {
+  const kept = (changes ?? [])
+    .filter((c) => {
+      const from = c.dir === 'forward' ? c.at : c.at - c.taper, to = c.dir === 'forward' ? c.at + c.taper : c.at;
+      return from >= a - 0.5 && to <= b + 0.5;
+    })
+    .map((c) => ({ ...c, at: c.at - a }));
+  return kept.length ? { laneChanges: kept } : {};
 }
 
 /**
@@ -55,6 +74,14 @@ export function reverseRoad(road: Road): Road {
     structures: road.structures
       .map((s) => ({ ...s, from: Math.max(0, length - s.to), to: Math.min(length, length - s.from) }))
       .reverse(),
+    ...(road.joins ? { joins: { ...(road.joins.end ? { start: road.joins.end } : {}), ...(road.joins.start ? { end: road.joins.start } : {}) } } : {}),
+    // Lane changes stay where they are: each direction's become the other's. (A one-way road's
+    // traffic itself turns round, so its changes keep their place and still face its traffic.)
+    ...(road.laneChanges?.length ? {
+      laneChanges: road.laneChanges.map((c) => (road.properties.oneway && !road.properties.dual
+        ? { ...c, at: Math.max(0, length - c.at - c.taper) }
+        : { ...c, dir: c.dir === 'forward' ? 'backward' as const : 'forward' as const, at: length - c.at })),
+    } : {}),
   };
 }
 

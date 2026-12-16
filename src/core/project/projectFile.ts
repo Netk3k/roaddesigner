@@ -1,6 +1,6 @@
 import { ROAD_CLASS_ORDER, createRoadProperties, deriveWidth, migrateRoadType } from '../roadPresets';
 import type {
-  Junction, JunctionControl, LngLat, OsmArm, OsmRoadEdit, PlateStyle, Project, Road, RoadClass, RoadProperties, RoadTypeId, StructureSpan,
+  Junction, JunctionControl, LaneChange, LngLat, OsmArm, OsmRoadEdit, PlateStyle, Project, RealRoadJoin, Road, RoadClass, RoadProperties, RoadTypeId, StructureSpan,
 } from '../types';
 import { DEFAULT_SIGNALS } from '../types';
 
@@ -23,7 +23,7 @@ export interface ProjectFileV2 {
   updatedAt: string;
   view?: Project['view'];
   basemap?: Project['basemap'];
-  roads: GeoJSON.FeatureCollection<GeoJSON.LineString, RoadProperties & { id: string; structures: StructureSpan[]; upgradedFrom?: number }>;
+  roads: GeoJSON.FeatureCollection<GeoJSON.LineString, RoadProperties & { id: string; structures: StructureSpan[]; laneChanges?: LaneChange[]; upgradedFrom?: number; joins?: Road['joins'] }>;
   junctions: GeoJSON.FeatureCollection<GeoJSON.Point, Omit<Junction, 'position'>>;
   osmEdits: OsmRoadEdit[];
 }
@@ -45,7 +45,12 @@ export function serializeProject(project: Project): ProjectFileV2 {
         type: 'Feature',
         id: r.id,
         geometry: { type: 'LineString', coordinates: r.controlPoints.map((p) => [p[0], p[1]]) },
-        properties: { id: r.id, ...r.properties, structures: r.structures, ...(r.upgradedFrom !== undefined ? { upgradedFrom: r.upgradedFrom } : {}) },
+        properties: {
+          id: r.id, ...r.properties, structures: r.structures,
+          ...(r.laneChanges?.length ? { laneChanges: r.laneChanges } : {}),
+          ...(r.upgradedFrom !== undefined ? { upgradedFrom: r.upgradedFrom } : {}),
+          ...(r.joins ? { joins: r.joins } : {}),
+        },
       })),
     },
     junctions: {
@@ -131,7 +136,11 @@ function parseRoadFeature(f: unknown, index: number): Road {
         .map((s: Record<string, unknown>, i: number) => ({ id: str(s.id, `span_${id}_${i}`), kind: s.kind as StructureSpan['kind'], from: s.from as number, to: s.to as number }))
     : [];
   const road: Road = { id, controlPoints: coords.map((c: number[]) => [c[0], c[1]] as LngLat), properties: merged, structures };
+  const laneChanges = parseLaneChanges(props.laneChanges, id);
+  if (laneChanges.length) road.laneChanges = laneChanges;
   if (typeof props.upgradedFrom === 'number' && Number.isFinite(props.upgradedFrom)) road.upgradedFrom = props.upgradedFrom;
+  const joins = parseJoins(props.joins);
+  if (joins) road.joins = joins;
   return road;
 }
 
@@ -161,9 +170,11 @@ function parseJunction(f: unknown, index: number): Junction {
 }
 
 /** Prohibited turns and traffic-light timings (left out when absent, as in a new junction). */
-function parseJunctionRules(p: Record<string, unknown>): Pick<Junction, 'bannedTurns' | 'signals' | 'overhead'> {
-  const out: Pick<Junction, 'bannedTurns' | 'signals' | 'overhead'> = {};
+function parseJunctionRules(p: Record<string, unknown>): Pick<Junction, 'bannedTurns' | 'signals' | 'overhead' | 'ringClass' | 'island'> {
+  const out: Pick<Junction, 'bannedTurns' | 'signals' | 'overhead' | 'ringClass' | 'island'> = {};
   if (p.overhead === true) out.overhead = true;
+  if (typeof p.ringClass === 'string' && (ROAD_CLASS_ORDER as string[]).includes(p.ringClass)) out.ringClass = p.ringClass as RoadClass;
+  if (p.island === 'open' || p.island === 'grass') out.island = p.island;
   if (Array.isArray(p.bannedTurns)) {
     const turns = p.bannedTurns.filter((x: unknown): x is string => typeof x === 'string' && x.includes('>'));
     if (turns.length) out.bannedTurns = turns;
@@ -212,4 +223,30 @@ function num(v: unknown, fallback: number): number {
 }
 function str(v: unknown, fallback: string): string {
   return typeof v === 'string' ? v : fallback;
+}
+
+/** Lane changes saved with a road (anything malformed is left out). */
+function parseJoins(v: unknown): Road['joins'] | undefined {
+  if (!isObject(v)) return undefined;
+  const one = (j: unknown): RealRoadJoin | undefined => {
+    if (!isObject(j) || !Array.isArray(j.line) || !Number.isFinite(j.halfWidth) || !Number.isFinite(j.osmId)) return undefined;
+    const line = j.line.filter((p): p is LngLat => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1])).map((p) => [p[0], p[1]] as LngLat);
+    return line.length >= 2 ? { osmId: j.osmId as number, line, halfWidth: j.halfWidth as number } : undefined;
+  };
+  const start = one(v.start), end = one(v.end);
+  return start || end ? { ...(start ? { start } : {}), ...(end ? { end } : {}) } : undefined;
+}
+
+function parseLaneChanges(v: unknown, roadId: string): LaneChange[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .filter((c): c is Record<string, unknown> => isObject(c) && Number.isFinite(c.at) && Number.isFinite(c.taper) && (c.delta === 1 || c.delta === -1))
+    .map((c, i) => ({
+      id: str(c.id, `lane_${roadId}_${i}`),
+      at: Math.max(0, c.at as number),
+      dir: c.dir === 'backward' ? 'backward' : 'forward',
+      delta: c.delta as 1 | -1,
+      side: c.side === 'nearside' ? 'nearside' : 'offside',
+      taper: Math.max(5, c.taper as number),
+    }));
 }

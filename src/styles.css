@@ -169,6 +169,11 @@ kbd { font-family: ui-monospace, monospace; font-size: 11px; background: var(--b
 .span-row { display: grid; grid-template-columns: 78px 1fr 1fr 26px; gap: 4px; align-items: center; }
 .span-row select, .span-row input { width: 100%; height: 28px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 0 6px; }
 .span-row .btn.small { height: 28px; padding: 0; }
+.lane-row { display: grid; grid-template-columns: 1fr 1fr 26px; gap: 4px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.lane-row select, .lane-row input { width: 100%; height: 28px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 0 6px; }
+.lane-row select[data-testid=lane-change-dir] { grid-column: 1 / -1; }
+.lane-row .lane-num { display: flex; min-width: 0; align-items: center; gap: 4px; font-size: 12px; color: var(--muted, #8a93a0); }
+.lane-row .btn.small { height: 28px; padding: 0; grid-column: 3; grid-row: 1; }
 .corner-list, .arm-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .corner-list li { display: grid; grid-template-columns: 1fr 86px 28px; gap: 4px; align-items: center; }
 .corner-list input { width: 100%; height: 28px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 0 6px; }

@@ -7,7 +7,7 @@ import { INCIDENTS_OFF, type IncidentSettings } from '../sim/events/incidents';
 import type { BreakdownOptions, ClosureOptions, CollisionOptions, EmergencyOptions, EventTiming, PursuitOptions, RoadworksOptions, ScenarioOptions, TrafficEventDef, TrafficEventStatus, TrafficEventType } from '../sim/events/types';
 import {
   EMPTY_DOCUMENT, type Basemap, type DesignDocument, type Junction, type LngLat, type MapViewState, type OsmRoadAttributes, type Project,
-  type Road, type RoadProperties, type RoadTypeId,
+  type Road, type RoadClass, type RoadProperties, type RoadTypeId,
 } from '../core/types';
 
 export type ToolId = 'select' | 'draw' | 'edit' | 'remove' | 'junction' | 'roundabout' | 'bridge';
@@ -34,6 +34,10 @@ export interface ToolOptions {
   roundaboutRadius: number;
   roundaboutIsland: number;
   roundaboutOverhead: boolean;
+  /** Roundabout tool: the ring's road class ('auto': that of the roads joining it). */
+  roundaboutClass: RoadClass | 'auto';
+  /** Roundabout tool: leave the middle open (overhead: the road beneath shows through) instead of a grass island. */
+  roundaboutOpen: boolean;
 }
 
 export interface MapOptions {
@@ -46,7 +50,7 @@ export interface MapOptions {
   customRoadStyle: 'map' | 'design';
   /** UK lane markings on designed roads when zoomed right in. */
   laneMarkings: boolean;
-  /** Verges, hard shoulders and central reserves of designed roads when zoomed right in. */
+  /** Hard shoulders, strips and central reserves of designed roads when zoomed right in. */
   roadBands: boolean;
 }
 
@@ -238,7 +242,7 @@ export const useAppStore = create<AppState>()((set, get) => {
     toolOptions: {
       drawMode: 'dot', smooth: true, crossingMode: 'bridge', snap: true, autoNumber: true,
       removeMode: 'whole', brushRadius: 15, dual: false,
-      roundaboutRadius: 25, roundaboutIsland: 16, roundaboutOverhead: false,
+      roundaboutRadius: 25, roundaboutIsland: 16, roundaboutOverhead: false, roundaboutClass: 'auto', roundaboutOpen: false,
     },
     draft: null,
     mapOptions: { basemap: 'streets', showOsmRoads: true, osmRoadOpacity: 0.35, showLabels: true, customRoadStyle: 'map', laneMarkings: true, roadBands: true },

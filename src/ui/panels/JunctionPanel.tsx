@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
 import { buildJunctionShapes, junctionArms, type JunctionArm } from '../../core/network/junctionGeometry';
 import { signalStages, turnOf, type Turn } from '../../core/network/junctionTurns';
-import { DEFAULT_GREEN, DEFAULT_SIGNALS, SIGNAL_AMBER, turnKey, type Junction, type JunctionControl, type SignalTimings } from '../../core/types';
+import { DEFAULT_GREEN, DEFAULT_SIGNALS, SIGNAL_AMBER, turnKey, type Junction, type JunctionControl, type RoadClass, type SignalTimings } from '../../core/types';
+import { ROAD_CLASS_LABELS, ROAD_CLASS_ORDER } from '../../core/roadPresets';
 import { junctionToBridge, scheduleRoundaboutArms } from '../../map/designOps';
 import { getMapController } from '../../map/mapRegistry';
 import { selectRoads, useAppStore } from '../../state/store';
@@ -76,6 +77,20 @@ export function JunctionPanel({ junction: j }: { junction: Junction }) {
           if (!v) recapture();
         }}>
           Overhead (on a bridge over the road beneath)
+        </Check>
+      )}
+      {j.control === 'roundabout' && (
+        <Field label="Road class of the ring">
+          <select data-testid="junction-ring-class" value={j.ringClass ?? 'auto'}
+            onChange={(e) => set({ ringClass: e.target.value === 'auto' ? undefined : e.target.value as RoadClass })}>
+            <option value="auto">Same as the roads joining it</option>
+            {ROAD_CLASS_ORDER.map((c) => <option key={c} value={c}>{ROAD_CLASS_LABELS[c]}</option>)}
+          </select>
+        </Field>
+      )}
+      {j.control === 'roundabout' && j.overhead && (
+        <Check testId="junction-island-grass" checked={j.island !== 'open'} onChange={(v) => set({ island: v ? undefined : 'open' })}>
+          Grass island in the middle (off: open, the road beneath shows through)
         </Check>
       )}
 

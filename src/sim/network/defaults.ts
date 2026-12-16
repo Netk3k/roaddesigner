@@ -55,12 +55,24 @@ export function designSpec(p: RoadProperties, refId: string): RoadSpec {
   };
 }
 
-/** Distance of each direction's carriageway centre from the road centreline. */
+/** Distance of each direction's carriageway centre from the road centreline (one-way roads: signed, + left). */
 export function carriagewayOffset(s: RoadSpec): number {
+  if (s.offF !== undefined) return s.offF;
   if (s.dual) return (s.reserve + (s.width - s.reserve) / 2) / 2;
   if (s.oneway !== 0) return 0;
   return s.width / 4;
 }
+
+/** The same against the line's direction (to its right). */
+export const carriagewayOffsetBack = (s: RoadSpec): number => s.offB ?? carriagewayOffset(s);
+
+/** Lanes against the line's direction. */
+export const lanesBack = (s: RoadSpec): number => s.lanesBack ?? s.lanesPerDir;
+
+/** The spec of a two-way line drawn the other way. */
+export const reversedSpec = (s: RoadSpec): RoadSpec =>
+  s.lanesBack === undefined && s.offB === undefined ? s
+    : { ...s, lanesPerDir: lanesBack(s), lanesBack: s.lanesPerDir, offF: carriagewayOffsetBack(s), offB: carriagewayOffset(s) };
 
 /** Half the paved width of the road, for junction sizes. */
 export const halfWidth = (s: RoadSpec) => s.width / 2;

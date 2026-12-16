@@ -8,6 +8,7 @@ import { createLocalProjection, pixelsPerMetre } from '../core/geometry/projecti
 import { isRoundabout } from '../core/network/junctionGeometry';
 import { roadGeometry } from '../core/network/roadGeometry';
 import { ROAD_PRESETS } from '../core/roadPresets';
+import { osmRoadWidth } from '../core/osmRoadClasses';
 import type { DesignDocument, LngLat, MapViewState, Road } from '../core/types';
 import { useAppStore, type AppState, type ToolId } from '../state/store';
 import {
@@ -393,13 +394,13 @@ export class MapController {
 
     // Real roads (tile features plus edited remainders of real roads).
     const feats = this.map.queryRenderedFeatures(this.box(p, SNAP_LINE_PX), { layers: [...OSM_SNAP_LAYERS, ...RD_FILL_LAYERS] });
-    let bestOsm: { f: MapGeoJSONFeature; d: number; q: Pt; line: Pt[]; seg: number; t: number } | null = null;
+    let bestOsm: { f: MapGeoJSONFeature; d: number; q: Pt; line: Pt[]; ll: LngLat[]; seg: number; t: number } | null = null;
     for (const f of feats) {
       if (f.source === NETWORK_SOURCE && (f.properties?.kind !== 'osm' || !f.properties?.osmId)) continue;
       for (const line of featureLines(f)) {
         const screen = line.map((c) => this.map.project(c));
         const n = nearestOnScreenLine(p, screen);
-        if (n && n.dist <= SNAP_LINE_PX && (!bestOsm || n.dist < bestOsm.d)) bestOsm = { f, d: n.dist, q: n.point, line: screen, seg: n.seg, t: n.t };
+        if (n && n.dist <= SNAP_LINE_PX && (!bestOsm || n.dist < bestOsm.d)) bestOsm = { f, d: n.dist, q: n.point, line: screen, ll: line, seg: n.seg, t: n.t };
       }
     }
     if (!bestOsm) return null;
@@ -413,6 +414,9 @@ export class MapController {
     return {
       kind: 'osm', point: at(q), targetId: String(osmId), roadClass: String(props.class), ramp: props.ramp === 1,
       ref: typeof props.ref === 'string' && props.ref ? props.ref : undefined,
+      // (The real road's line near the point, so a road ending on it can be drawn under it.)
+      osmLine: bestOsm.ll.slice(Math.max(0, bestOsm.seg - 20), bestOsm.seg + 22).map((c) => [c[0], c[1]] as LngLat),
+      osmHalfWidth: osmRoadWidth(String(props.class), { oneway: !!props.oneway, ramp: props.ramp === 1 }) / 2,
     };
   }
 

@@ -6,6 +6,7 @@ import { plateFor } from '../core/network/plates';
 import { classRank, isOverhead, junctionShapesLngLat } from '../core/network/junctionGeometry';
 import { roadGeometry } from '../core/network/roadGeometry';
 import { markingZones, roadMarkings } from '../core/network/laneMarkings';
+import { laneZoneSpans } from '../core/network/laneLayout';
 import { roadBands } from '../core/network/roadBands';
 import { osmRoadWidth } from '../core/osmRoadClasses';
 import type { DesignDocument, Road, RoadProperties, StructureSpan } from '../core/types';
@@ -13,7 +14,7 @@ import type { DesignDocument, Road, RoadProperties, StructureSpan } from '../cor
 type FC = GeoJSON.FeatureCollection;
 const fc = (features: GeoJSON.Feature[]): FC => ({ type: 'FeatureCollection', features });
 
-type Piece = { xy: XY[]; structure: StructureSpan['kind'] | null; from: number };
+type Piece = { xy: XY[]; structure: StructureSpan['kind'] | null; from: number; under?: boolean };
 
 /** Split a road's centreline (local metres) into ground / bridge / tunnel pieces. */
 function roadPiecesXY(road: Road): { pieces: Piece[]; g: ReturnType<typeof roadGeometry> } {
@@ -39,6 +40,31 @@ function roadPiecesXY(road: Road): { pieces: Piece[]; g: ReturnType<typeof roadG
   return { pieces, g };
 }
 
+/** Cut the ground pieces at the stretches drawn beneath another road (`under`, distances along). */
+function splitUnder(pieces: Piece[], g: ReturnType<typeof roadGeometry>, under: Interval[]): Piece[] {
+  if (!under.length) return pieces;
+  const out: Piece[] = [];
+  for (const pc of pieces) {
+    const L = cumulative(pc.xy);
+    const a = pc.from, b = pc.from + L[L.length - 1];
+    if (pc.structure) { out.push(pc); continue; }
+    let cursor = a;
+    const push = (x: number, y: number, flag: boolean) => {
+      if (y - x < 0.05) return;
+      out.push({ xy: slice(g.xy, x, y, g.cum), structure: null, from: x, ...(flag ? { under: true } : {}) });
+    };
+    for (const [u0, u1] of under) {
+      const lo = Math.max(a, u0), hi = Math.min(b, u1);
+      if (hi - lo < 0.05) continue;
+      push(cursor, lo, false);
+      push(lo, hi, true);
+      cursor = hi;
+    }
+    push(cursor, b, false);
+  }
+  return out;
+}
+
 /** Split a road's centreline into ground / bridge / tunnel pieces (lon/lat). */
 export function roadPieces(road: Road): { line: [number, number][]; structure: StructureSpan['kind'] | null }[] {
   const { pieces, g } = roadPiecesXY(road);
@@ -50,6 +76,8 @@ export interface DrawnLine {
   structure: StructureSpan['kind'] | null;
   width: number;
   oneway: boolean;
+  /** Drawn beneath the roads (the end of a road that runs onto another road). */
+  under?: boolean;
   /** Blended map / design colours where the road tapers into another one. */
   fill?: string;
   designFill?: string;
@@ -64,14 +92,18 @@ export interface DrawnLine {
  * end, the lines are cut into short steps of narrowing width, converging
  * offset and blending colour.
  */
-export function carriageways(road: Road, tapers?: RoadTapers): DrawnLine[] {
+export function carriageways(road: Road, tapers?: RoadTapers, under: Interval[] = []): DrawnLine[] {
   const p = road.properties;
-  const { pieces, g } = roadPiecesXY(road);
+  const split = roadPiecesXY(road);
+  const g = split.g;
+  const pieces = splitUnder(split.pieces, g, under);
   const out: DrawnLine[] = [];
   const zones: [number, number][] = [];
   const lead = (p.dual ? carriagewayWidth(p) : p.width) + 4;
   if (tapers?.start) zones.push([0, tapers.start.length + lead]);
   if (tapers?.end) zones.push([g.length - tapers.end.length - lead, g.length]);
+  for (const [a, b] of laneZoneSpans(road)) zones.push([a - lead, b + lead]);
+  const plainColours = { fill: mapColour(p.roadClass), designFill: p.colour, casing: casingColour(p.roadClass) };
   for (const pc of pieces) {
     let points = pc.xy;
     let along = cumulative(pc.xy).map((d) => d + pc.from);
@@ -81,24 +113,24 @@ export function carriageways(road: Road, tapers?: RoadTapers): DrawnLine[] {
       along = d.along.map((x) => x + pc.from);
     }
     const prof = along.map((a) => profileAt(road, a, g.length, tapers));
-    const sides: { pts: XY[]; kept: number[]; reverse: boolean }[] = p.dual
-      ? [
-          { ...offsetLineIdx(points, prof.map((x) => x.offset)), reverse: false },
-          { ...offsetLineIdx(points, prof.map((x) => -x.offset)), reverse: true },
-        ].map((o) => ({ pts: o.points, kept: o.kept, reverse: o.reverse }))
-      : [{ pts: points, kept: points.map((_, i) => i), reverse: false }];
+    const sides = (p.dual ? [0, 1] : [0]).map((i) => {
+      const offs = prof.map((x) => x.cw[i].offset);
+      const o = offs.some((d) => Math.abs(d) > 1e-6) ? offsetLineIdx(points, offs) : { points, kept: points.map((_, k) => k) };
+      return { i, pts: o.points, kept: o.kept, reverse: i === 1 };
+    });
     for (const side of sides) {
-      for (const chunk of chunkByProfile(side.pts, side.kept.map((i) => prof[i]))) {
+      for (const chunk of chunkByProfile(side.pts, side.kept.map((k) => prof[k]), side.i)) {
         const line = chunk.pts.map(g.proj.toLngLat);
         const pr = chunk.profile;
+        // Tapers into another road blend into its colour; lane changes are drawn in steps in the road's own.
         const blend = pr.taper && pr.link
           ? {
               fill: mixColour(mapColour(p.roadClass), mapColour(pr.link.roadClass), pr.mix),
               designFill: mixColour(p.colour, pr.link.colour, pr.mix),
               casing: mixColour(casingColour(p.roadClass), casingColour(pr.link.roadClass), pr.mix),
             }
-          : {};
-        out.push({ line: side.reverse ? line.reverse() : line, structure: pc.structure, width: pr.width, oneway: p.dual || p.oneway, ...blend });
+          : chunk.stepped ? plainColours : {};
+        out.push({ line: side.reverse ? line.reverse() : line, structure: pc.structure, width: chunk.width, oneway: p.dual || p.oneway, ...(pc.under ? { under: true } : {}), ...blend });
       }
     }
   }
@@ -106,19 +138,20 @@ export function carriageways(road: Road, tapers?: RoadTapers): DrawnLine[] {
 }
 
 /**
- * Split a line into the plain part (one run) and the taper, drawn as one
- * short overlapping step per densified segment so it narrows and fades
+ * Split a line into the plain part (one run) and the stretches whose width
+ * changes (a taper into another road, a lane gained or dropped), drawn as one
+ * short overlapping step per densified segment so they narrow and fade
  * smoothly, with no seams between steps.
  */
-function chunkByProfile(pts: XY[], prof: Profile[]): { pts: XY[]; profile: Profile }[] {
-  const out: { pts: XY[]; profile: Profile }[] = [];
-  const tapered = (i: number) => !!prof[i].taper;
+function chunkByProfile(pts: XY[], prof: Profile[], cw: number): { pts: XY[]; profile: Profile; width: number; stepped: boolean }[] {
+  const out: { pts: XY[]; profile: Profile; width: number; stepped: boolean }[] = [];
+  const stepped = (i: number) => !!(prof[i].taper || prof[i].vary);
   let i = 0;
   while (i < pts.length - 1) {
-    if (!tapered(i) && !tapered(i + 1)) {
+    if (!stepped(i) && !stepped(i + 1)) {
       let j = i + 1;
-      while (j < pts.length - 1 && !tapered(j + 1)) j++;
-      out.push({ pts: pts.slice(i, j + 1), profile: prof[i] });
+      while (j < pts.length - 1 && !stepped(j + 1)) j++;
+      out.push({ pts: pts.slice(i, j + 1), profile: prof[i], width: prof[i].cw[cw].width, stepped: false });
       i = j;
       continue;
     }
@@ -126,7 +159,9 @@ function chunkByProfile(pts: XY[], prof: Profile[]): { pts: XY[]; profile: Profi
     const end = Math.min(i + 2, pts.length - 1); // overlap the next step slightly
     out.push({
       pts: pts.slice(i, end + 1),
-      profile: { offset: (a.offset + b.offset) / 2, width: (a.width + b.width) / 2, mix: (a.mix + b.mix) / 2, link: a.link ?? b.link, taper: true },
+      profile: { ...a, mix: (a.mix + b.mix) / 2, link: a.link ?? b.link, taper: a.taper || b.taper },
+      width: (a.cw[cw].width + b.cw[cw].width) / 2,
+      stepped: true,
     });
     i++;
   }
@@ -140,12 +175,12 @@ function chunkByProfile(pts: XY[], prof: Profile[]): { pts: XY[]; profile: Profi
  */
 const drawnCache = new WeakMap<Road, { key: string; features: GeoJSON.Feature[] }>();
 
-function roadFeatures(road: Road, tapers: RoadTapers | undefined): GeoJSON.Feature[] {
-  const key = tapers ? JSON.stringify(tapers) : '';
+function roadFeatures(road: Road, tapers: RoadTapers | undefined, under: Interval[] = []): GeoJSON.Feature[] {
+  const key = tapers || under.length ? JSON.stringify([tapers ?? 0, under]) : '';
   const hit = drawnCache.get(road);
   if (hit && hit.key === key) return hit.features;
   const p = road.properties;
-  const features: GeoJSON.Feature[] = carriageways(road, tapers).map((piece) => ({
+  const features: GeoJSON.Feature[] = carriageways(road, tapers, under).map((piece) => ({
     type: 'Feature',
     geometry: { type: 'LineString', coordinates: piece.line },
     properties: {
@@ -153,6 +188,7 @@ function roadFeatures(road: Road, tapers: RoadTapers | undefined): GeoJSON.Featu
       brunnel: piece.structure ?? '', layer: piece.structure === 'bridge' ? 1 : piece.structure === 'tunnel' ? -1 : 0,
       width: piece.width, dual: p.dual, lanes: p.dual ? p.lanes / 2 : p.lanes, colour: p.colour,
       ...(piece.fill ? { taper: true, fill: piece.fill, designFill: piece.designFill, casing: piece.casing } : {}),
+      ...(piece.under ? { under: 1 } : {}),
       name: p.name,
     },
   }));
@@ -211,7 +247,7 @@ export function markingFeatures(doc: DesignDocument): FC {
 }
 
 /**
- * Carriageway bands of each road (verges, hard shoulders and strips, the
+ * Carriageway bands of each road (hard shoulders and strips, the
  * central reserve and its barrier): one multi-polygon per level, band and
  * surface, kept while the road, its tapers and the junctions along it stay
  * the same.
@@ -280,14 +316,15 @@ export function designTapers(doc: DesignDocument): Map<string, RoadTapers> {
 /** The selected road's drawn lines (for its highlight). */
 export function selectionFeatures(doc: DesignDocument, selectedRoadId: string | null): FC {
   const road = selectedRoadId ? doc.roads.find((r) => r.id === selectedRoadId) : undefined;
-  return fc(road ? roadFeatures(road, designTapers(doc).get(road.id)) : []);
+  return fc(road ? roadFeatures(road, designTapers(doc).get(road.id), markingZones(doc).get(road.id)?.under) : []);
 }
 
 export function networkFeatures(doc: DesignDocument): FC {
   const features: GeoJSON.Feature[] = [];
   const tapers = designTapers(doc);
+  const zones = markingZones(doc);
   for (const road of doc.roads) {
-    for (const f of roadFeatures(road, tapers.get(road.id))) features.push(f);
+    for (const f of roadFeatures(road, tapers.get(road.id), zones.get(road.id)?.under)) features.push(f);
   }
   for (const e of doc.osmEdits) {
     const hit = editCache.get(e);
@@ -371,7 +408,7 @@ function oneJunction(id: string, shapes: ReturnType<typeof junctionShapesLngLat>
   for (const f of shapes.fills) {
     features.push({
       type: 'Feature',
-      geometry: { type: 'Polygon', coordinates: [f.ring.map(toLL)] },
+      geometry: { type: 'Polygon', coordinates: f.hole ? [f.ring.map(toLL), f.hole.map(toLL)] : [f.ring.map(toLL)] },
       properties: { part: f.onTop ? 'ring' : 'area', class: f.roadClass, colour: f.colour, junctionId: id },
     });
   }

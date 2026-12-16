@@ -1,8 +1,9 @@
 import { haversine } from '../geometry/measure';
 import { mapColour } from '../osmRoadClasses';
-import { carriagewayWidth, reserveWidth } from '../roadPresets';
+import { reserveWidth } from '../roadPresets';
 import type { DesignDocument, Junction, LngLat, Road } from '../types';
 import { classRank, junctionArms } from './junctionGeometry';
+import { baseLanes, laneZoneSpans, ownCarriageways, type Carriageway } from './laneLayout';
 
 /**
  * Where a road runs straight on into another road of a different class or
@@ -16,6 +17,8 @@ export interface EndLink {
   width: number;
   dual: boolean;
   reserve: number;
+  /** Lanes in each direction (a dual road's per carriageway). */
+  lanes: number;
   roadClass: string;
   /** Design-mode colour of the other road. */
   colour: string;
@@ -36,7 +39,8 @@ const END_MATCH_M = 1.5;
 
 function linkOf(r: Road): EndLink {
   const p = r.properties;
-  return { width: p.width, dual: p.dual, reserve: reserveWidth(p), roadClass: p.roadClass, colour: p.colour };
+  const b = baseLanes(p);
+  return { width: p.width, dual: p.dual, reserve: reserveWidth(p), lanes: Math.max(1, Math.floor(p.dual || p.oneway ? b.fwd : Math.min(b.fwd, b.back))), roadClass: p.roadClass, colour: p.colour };
 }
 
 /** Does `own` blend into `link` (the bigger / higher road transitions, the other stays as it is)? */
@@ -48,9 +52,15 @@ export function tapersInto(own: EndLink, link: EndLink): boolean {
   return classRank(own.roadClass) > classRank(link.roadClass);
 }
 
-export function taperLength(own: EndLink, link: EndLink, roadLength: number): number {
+/**
+ * Length of the taper (m). Where lanes end (a three-lane road becoming two)
+ * each one runs out over about 110 m on fast roads and 55 m on slower ones,
+ * like a lane drop, so the change reads smoothly.
+ */
+export function taperLength(own: EndLink, link: EndLink, roadLength: number, fast = true): number {
   const dw = Math.max(0, own.width - link.width) + (own.dual && !link.dual ? own.reserve * 2 : 0);
-  return Math.min(Math.max(40, dw * 4), roadLength * 0.45);
+  const dropped = link.lanes ? Math.max(0, own.lanes - link.lanes) : 0;
+  return Math.min(Math.max(40, dw * 4, dropped * (fast ? 110 : 55)), roadLength * 0.45);
 }
 
 /** The tapers of every road whose end continues into exactly one other road. */
@@ -93,14 +103,14 @@ export function roadTapers(doc: DesignDocument, lengths: Map<string, { line: [nu
         if (arms.length !== 1) return;
         const a = arms[0];
         const other = a.roadId ? doc.roads.find((r) => r.id === a.roadId) : undefined;
-        link = other ? linkOf(other) : { width: a.halfWidth * 2, dual: false, reserve: 0, roadClass: a.roadClass, colour: mapColour(a.roadClass) };
+        link = other ? linkOf(other) : { width: a.halfWidth * 2, dual: false, reserve: 0, lanes: 0, roadClass: a.roadClass, colour: mapColour(a.roadClass) };
       } else {
         const others = [...new Set(around(grid, P).filter((e) => e.road.id !== road.id && haversine(e.at, P) < END_MATCH_M).map((e) => e.road))];
         if (others.length !== 1) return;
         link = linkOf(others[0]);
       }
       if (!link || !tapersInto(own, link)) return;
-      tapers[which] = { link, length: taperLength(own, link, g.length) };
+      tapers[which] = { link, length: taperLength(own, link, g.length, (road.properties.speedUnit === 'km/h' ? road.properties.speedLimit / 1.609 : road.properties.speedLimit) > 40) };
     });
     if (tapers.start || tapers.end) out.set(road.id, tapers);
   }
@@ -108,26 +118,28 @@ export function roadTapers(doc: DesignDocument, lengths: Map<string, { line: [nu
 }
 
 export interface Profile {
-  /** Distance of each carriageway's centre from the road centreline (0 for single). */
-  offset: number;
-  /** Line width of each carriageway (or of the road). */
-  width: number;
+  /** Carriageways as drawn here (a dual road's two, drawing direction first; or the one road). */
+  cw: Carriageway[];
+  /** The road's own carriageways here, before blending into the next road. */
+  own: Carriageway[];
   /** 0 = the road's own look, 1 = the linked road's look (for colour blending). */
   mix: number;
   link?: EndLink;
   /** Drawn as part of the taper (it, or just before it so the plain road's rounded end is hidden). */
   taper?: boolean;
+  /** Width changing where a lane is gained or dropped (drawn in short steps). */
+  vary?: boolean;
 }
 
 const smooth = (x: number) => x * x * (3 - 2 * x);
 
-/** Cross-section of a road at a distance along it, including any tapers at its ends. */
+/** Cross-section of a road at a distance along it, including lane changes and any tapers at its ends. */
 export function profileAt(road: Road, along: number, length: number, tapers: RoadTapers | undefined): Profile {
   const p = road.properties;
-  const ownWidth = p.dual ? carriagewayWidth(p) : p.width;
-  const ownOffset = p.dual ? (reserveWidth(p) + carriagewayWidth(p)) / 2 : 0;
-  let profile: Profile = { offset: ownOffset, width: ownWidth, mix: 0 };
-  const lead = ownWidth + 2;
+  const own = ownCarriageways(road, along, tapers);
+  const lead = own[0].width + 2;
+  const vary = laneZoneSpans(road, tapers).some(([a, b]) => along > a - lead && along < b + lead);
+  let profile: Profile = { cw: own, own, mix: 0, ...(vary ? { vary } : {}) };
   for (const [taper, u] of [[tapers?.start, along], [tapers?.end, length - along]] as const) {
     if (!taper || u >= taper.length + lead) continue;
     const t = smooth(Math.min(1, Math.max(0, u) / taper.length)); // 0 at the joint → 1 where the taper ends
@@ -137,11 +149,15 @@ export function profileAt(road: Road, along: number, length: number, tapers: Roa
     // A dual meeting a single road: each carriageway ends up covering the single road.
     const targetWidth = p.dual && !l.dual ? l.width : linkWidth;
     profile = {
-      offset: linkOffset + (ownOffset - linkOffset) * t,
-      width: targetWidth + (ownWidth - targetWidth) * t,
+      cw: own.map((c, i) => {
+        const target = i === 1 ? -linkOffset : linkOffset;
+        return { offset: target + (c.offset - target) * t, width: targetWidth + (c.width - targetWidth) * t };
+      }),
+      own,
       mix: 1 - t,
       link: l,
       taper: true,
+      ...(vary ? { vary } : {}),
     };
   }
   return profile;

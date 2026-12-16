@@ -1,7 +1,8 @@
 import { cumulative, densify, offsetLineIdx, slice, type Interval, type XY } from '../geometry/polyline';
 import { reserveWidth } from '../roadPresets';
-import type { Road, RoadClass, StructureSpan } from '../types';
+import type { Road, StructureSpan } from '../types';
 import { crossSection, isFast, minus, type MarkingZones } from './laneMarkings';
+import { laneZoneSpans } from './laneLayout';
 import type { RoadTapers } from './roadBlend';
 import { roadGeometry } from './roadGeometry';
 
@@ -9,18 +10,14 @@ import { roadGeometry } from './roadGeometry';
  * The bands a designed road is built from, beside and between its running
  * lanes, as true-scale polygons: hard shoulders and hard strips (paved, beside
  * the edge lines), the central reserve of a dual carriageway (grass, or paved
- * where it is narrow, with a safety barrier on fast roads) and the grass
- * verges outside the carriageway. Shown when zoomed right in, so a motorway
- * reads as verge / hard shoulder / running lanes / reserve / running lanes /
- * hard shoulder / verge.
+ * where it is narrow, with a safety barrier on fast roads). Shown when zoomed
+ * right in, so a motorway reads as hard shoulder / running lanes / reserve /
+ * running lanes / hard shoulder. (No grass verges outside the road: they read
+ * as an outline round it.)
  */
 
 /** Widths (m) of each band. One table, to check and adjust. */
 export const BAND_SPEC = {
-  /** Grass verge each side, by class (outside the carriageway edge). */
-  verge: { motorway: 3, trunk: 2.5, primary: 2, secondary: 1.5, tertiary: 1.5, minor: 1, service: 0 } as Record<RoadClass, number>,
-  /** Slip and link roads: verges no wider than this. */
-  rampVerge: 2,
   /** A paved strip at least this wide is a hard shoulder; narrower ones are hard strips. */
   shoulderFrom: 2.5,
   /** Narrower strips are not drawn. */
@@ -33,11 +30,11 @@ export const BAND_SPEC = {
   barrierMinReserve: 1,
 } as const;
 
-export type BandKind = 'verge' | 'shoulder' | 'strip' | 'reserve';
+export type BandKind = 'shoulder' | 'strip' | 'reserve';
 
 export interface RoadBand {
   kind: BandKind;
-  /** Grass or paved (verges are grass, shoulders and strips paved). */
+  /** Grass or paved (shoulders and strips are paved; the reserve either). */
   surface: 'grass' | 'paved';
   /** Closed ring, local metres (the road's own projection). */
   ring: XY[];
@@ -61,20 +58,14 @@ export const reserveSurface = (road: Road): 'grass' | 'paved' => road.properties
 export const hasReserveBarrier = (road: Road): boolean =>
   road.properties.dual && (road.properties.roadClass === 'motorway' || isFast(road));
 
-export const vergeWidth = (road: Road): number => {
-  const p = road.properties;
-  const w = BAND_SPEC.verge[p.roadClass] ?? 0;
-  return p.ramp ? Math.min(w, BAND_SPEC.rampVerge) : w;
-};
-
-const emptyZones = (): MarkingZones => ({ stop: [], left: [], right: [], inner: [], warn: [] });
+const emptyZones = (): MarkingZones => ({ stop: [], left: [], right: [], inner: [], warn: [], under: [] });
 
 /**
  * The bands of a road. `zones` (from `markingZones`) open the reserve where a
  * road crosses it and stop shoulders where the road is inside a junction or
- * runs onto another road, and across side roads' mouths. Verges are drawn
- * under every road surface, so other roads and junctions cover them where
- * they meet; nothing is drawn in tunnels, and on bridges only the carriageway
+ * runs onto another road, and across side roads' mouths. The reserve is drawn
+ * under every road surface, so other roads and junctions cover it where they
+ * meet; nothing is drawn in tunnels, and on bridges only the carriageway
  * bands and a paved reserve.
  */
 export function roadBands(road: Road, tapers: RoadTapers | undefined, zones: MarkingZones = emptyZones()): RoadBands {
@@ -84,7 +75,7 @@ export function roadBands(road: Road, tapers: RoadTapers | undefined, zones: Mar
   const L = g.length;
   if (L < 2) return out;
   const cs = crossSection(road, tapers);
-  const hasTapers = !!(tapers?.start || tapers?.end);
+  const hasTapers = !!(tapers?.start || tapers?.end) || laneZoneSpans(road, tapers).length > 0;
 
   // Structure pieces along the road.
   const spans = road.structures
@@ -136,39 +127,35 @@ export function roadBands(road: Road, tapers: RoadTapers | undefined, zones: Mar
     }
   };
   const visible = minus([[0, L]], zones.stop);
-  const sideZone = (cw: number, near: boolean): Interval[] => {
-    // Which edge zone of `markingZones` covers this side of this carriageway.
-    if (cw === 0) return near ? zones.left : zones.right;
-    if (near) return cw === 1 ? zones.left : zones.right;
-    return zones.inner;
-  };
 
-  // Hard shoulders and strips, inside the carriageway's edges.
-  for (const cw of cs.carriageways) {
-    const strips: { from: number; to: number; near: boolean }[] = [
-      { from: 0, to: cs.nearStrip, near: true },
-      { from: cs.W0 - cs.offStrip, to: cs.W0, near: false },
+  // Hard shoulders and strips, beside the running lanes (they follow lanes gained and dropped).
+  for (const h of cs.halves) {
+    const strips = [
+      { w: h.b, from: (s: number) => cs.running(h, s), zone: zones[h.outerZone] },
+      { w: h.a, from: () => 0, zone: h.innerZone ? zones[h.innerZone] : [] },
     ];
     for (const st of strips) {
-      const w = st.to - st.from;
-      if (w < BAND_SPEC.minStrip) continue;
-      const a = cs.at(cw, st.from), b = cs.at(cw, st.to);
-      add(w >= BAND_SPEC.shoulderFrom ? 'shoulder' : 'strip', 'paved', minus(visible, sideZone(cw, st.near)),
+      if (st.w < BAND_SPEC.minStrip) continue;
+      const a = cs.pos(h, st.from), b = cs.pos(h, (s) => st.from(s) + st.w);
+      add(st.w >= BAND_SPEC.shoulderFrom ? 'shoulder' : 'strip', 'paved', minus(visible, st.zone),
         (s) => Math.min(a(s), b(s)), (s) => Math.max(a(s), b(s)));
     }
   }
 
   // The central reserve, between the carriageways' inner edges (it narrows away where a dual becomes single).
   if (p.dual) {
-    const inner = (s: number) => Math.max(0, cs.prof(s).offset - cs.prof(s).width / 2);
+    const [hf, hb] = cs.halves;
+    const top = cs.pos(hf, 0), bottom = cs.pos(hb, 0);
+    // (Where the carriageways overlap, converging onto a single road, there is no reserve.)
+    const hi = (s: number) => Math.max(top(s), (top(s) + bottom(s)) / 2), lo = (s: number) => Math.min(bottom(s), (top(s) + bottom(s)) / 2);
     const ivs = minus(visible, zones.inner);
     const surface = reserveSurface(road);
     for (const { iv: [a, b], structure } of structured(ivs)) {
-      const ring = ribbon(a, b, (s) => -inner(s), inner);
+      const ring = ribbon(a, b, lo, hi);
       if (ring) out.bands.push({ kind: 'reserve', surface: structure === 'bridge' ? 'paved' : surface, ring, structure });
     }
     if (hasReserveBarrier(road)) {
-      const wideEnough = (s: number) => 2 * inner(s) >= BAND_SPEC.barrierMinReserve;
+      const wideEnough = (s: number) => hi(s) - lo(s) >= BAND_SPEC.barrierMinReserve;
       for (const { iv: [a, b], structure } of structured(ivs)) {
         // (Trim it where the reserve tapers away.)
         let s0 = a, s1 = b;
@@ -177,21 +164,6 @@ export function roadBands(road: Road, tapers: RoadTapers | undefined, zones: Mar
         if (s1 - s0 < 0.5) continue;
         const xy = slice(g.xy, s0, s1, g.cum);
         if (xy.length >= 2) out.barriers.push({ xy, structure });
-      }
-    }
-  }
-
-  // Grass verges outside each carriageway (not on bridges).
-  const verge = vergeWidth(road);
-  if (verge > 0) {
-    for (const cw of cs.carriageways) {
-      // Outer edge of carriageway cw on its nearside, and (single roads) the far side.
-      const near = cs.at(cw, 0);
-      const sign = cw === -1 ? -1 : 1;
-      add('verge', 'grass', [[0, L]], (s) => (sign > 0 ? near(s) : near(s) - verge), (s) => (sign > 0 ? near(s) + verge : near(s)), false);
-      if (cw === 0) {
-        const far = cs.at(0, cs.W0);
-        add('verge', 'grass', [[0, L]], (s) => far(s) - verge, far, false);
       }
     }
   }

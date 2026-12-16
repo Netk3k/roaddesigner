@@ -141,22 +141,68 @@ it, joined into a ring): hard shoulders and hard strips (`BAND_SPEC.shoulderFrom
 decides which), the central reserve between the carriageways' inner edges
 (it narrows to nothing through a dual-to-single taper), a barrier line down
 the reserve (motorways and roads over 40 mph, trimmed where the reserve is
-under 1 m) and grass verges outside each carriageway (widths by class in
-`BAND_SPEC`). It reuses `markingZones`: shoulders stop inside junctions and
-where the road runs onto another, and are cut across side roads' mouths;
-the reserve and barrier open where a road crosses. Verges are not cut at
-all: they are drawn under every road surface, so other roads and junctions
-cover them where they meet. Tunnels have no bands; bridges keep the
-carriageway bands and a paved reserve, but no verges. The reserve surface is
+under 1 m). (Grass verges outside the carriageway were drawn at first and
+removed after the playtest: they read as an outline round every road.) It
+reuses `markingZones`: shoulders stop inside junctions and where the road runs
+onto another, and are cut across side roads' mouths; the reserve and barrier
+open where a road crosses. Tunnels have no bands; bridges keep the
+carriageway bands and a paved reserve. The reserve surface is
 `RoadProperties.reserveSurface` (optional; unset means grass from 2.5 m).
 
 `networkData.bandFeatures` groups each road's bands into one multi-polygon per
 level, band and surface plus its barrier lines (cached per road, tapers and
-zones) for the `rd-bands` source. Layers: `rd-bands-{level}-under` (verges and
+zones) for the `rd-bands` source. Layers: `rd-bands-{level}-under` (the
 reserve, below every road casing at that level) and `-barrier`, and
 `rd-bands-{level}-over` (shoulders and strips: a light dark tint over the road
 surface, under the markings), from zoom 16.5 like the markings. Colours
 change with the satellite basemap.
+
+### Lane changes (Phase 5)
+
+`core/network/laneLayout.ts` gives each direction of a road its lanes along
+it: `baseLanes` (where its traffic starts), then each `Road.laneChanges` entry
+(`{ at, dir, delta, side, taper }`; a forward change's taper runs from `at`
+onwards, a backward one's back from `at`, as that traffic meets it) as a
+`LaneZone` with a smoothstep count over the taper (`at(s)`, fractional) and a
+whole count that switches half-way (`whole(s)`, for the simulation). A road
+that tapers into one with fewer lanes per direction (`EndLink.lanes`, from
+`roadBlend.linkOf`) gets implicit nearside drops spread over the taper, and
+`taperLength` makes such tapers long enough (110 m per lane fast, 55 m slow).
+`ownCarriageways` turns the counts into each carriageway's offset and width
+(it widens outwards, keeping its inner edge), which `profileAt` blends into
+the next road at the ends. Drawing densifies the zones and steps the widths
+(`chunkByProfile`, butt-capped taper layers); `crossSection` keeps the lane
+lines a fixed distance from the unchanging side, so they run straight on, and
+draws the changing boundary as `laneDrop` (diag. 1005.1) over the taper plus a
+lead-in. The simulation (`sim/network/build.ts`, `designSections`) cuts a
+designed road at the middle of each zone into sections with their own
+`lanesPerDir` / `lanesBack` and carriageway offsets, and `sidedMapping` joins
+the lanes across each cut (a nearside change shifts the lane numbers; a gain
+also opens from the lane beside it).
+
+### Joins drawn beneath
+
+`markingZones` also returns `under`: the end of a road that runs onto another
+road without a junction (a slip road merging), from where it first reaches
+the other road's surface. `networkData.carriageways` cuts those stretches off
+as `under` features, drawn by `rd-under-fill` (butt caps), which sits below
+the real and designed road fills, so the joining road stops at the other
+road's edge. The other road may be a designed road or a real one: for a real
+road, the snap keeps the real road's line and half-width with the designed
+road (`Road.joins`, saved in the project, swapped by reverse and dropped from
+pieces that lose that end).
+
+### Real-road lane markings
+
+`map/layers/osmMarkings.ts` adds style layers on the vector tiles, one per
+line position (left and right edge, centre fast / slow, lane 1 and 2) and
+level, between the real road fills and the designed road fills. Positions
+come from `osmMarkingPositions(class, two / one / ramp)`, the typical UK
+layout of each class (the lanes the simulation assumes), and are drawn with a
+metric `line-offset` (sign flipped for ways drawn against their traffic) and
+dashes in line widths. They share the hidden-way filters of the other tile
+road layers and the lane-markings toggle, and fade with the real roads'
+opacity.
 
 ### Junctions
 
@@ -168,13 +214,20 @@ Roundabouts get a circulatory carriageway drawn over the approaching roads and
 an island; the arms run straight into the ring (entry/exit flares were removed
 because their fillets glitched where arms meet at awkward angles). Arms can be
 excluded. A road that runs through a roundabout counts as two arms, and the
-graph builder cuts it at the ring. A roundabout with `overhead: true`
+graph builder cuts it at the ring; road junctions inside the ring (a real
+junction it was placed over) are merged into it, the road between them
+dropped, and the ring's nodes are laid out in their true clockwise order so
+ring links never overlap. On the ring, a vehicle queued just short of an
+entry keeps its priority over joining traffic. A roundabout with `overhead: true`
 (`isOverhead`) sits on a bridge: only roads that end at its ring are arms, the
 road beneath is neither cut nor joined, the ring links are raised to level 1
 for the traffic, and the map draws it with the bridge-level junction layers.
 The **R’bout** tool (`roundaboutTool.ts`, `designOps.placeRoundabout`) places
 one with no roads; road ends drawn within the ring's radius snap to it
-(`MapController.snap`).
+(`MapController.snap`). `ringClass` sets the ring's class (colour and casing; otherwise
+its busiest arm's) and `island: 'open'` leaves the middle open: the ring is
+drawn as a band with a hole, with the island's kerb but no grass, so the road
+beneath an overhead roundabout shows through.
 
 A real road can be **upgraded** (`designOps.upgradeOsmRoad`): its OSM way is
 fetched, the line under the click becomes a designed road with the same course
@@ -310,6 +363,9 @@ lane may leave. Slip roads give way to the road they join (even a class
 below) and join into the lane on their own side whatever angle they meet it
 at; designed slips, which are drawn to a dual carriageway's centreline, are
 steered onto the nearside edge of their carriageway so they taper into lane 1.
+So is any other designed road that runs into (or out of) a dual carriageway
+at a shallow angle (under 35°), the way a slip does: all its lanes merge into
+lane 1 rather than crossing the lanes beyond.
 Joining traffic accelerates along the end of the slip, lines itself up behind
 the traffic it is joining (closing up to about half its usual gap) and goes
 when the driver who will end up behind it only needs to ease off gently;

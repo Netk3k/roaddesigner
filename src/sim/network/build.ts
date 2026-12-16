@@ -4,9 +4,11 @@ import {
 } from '../../core/geometry/polyline';
 import { isOverhead, isRoundabout, joinReach, junctionArms, type JunctionArm } from '../../core/network/junctionGeometry';
 import { roadGeometry } from '../../core/network/roadGeometry';
-import { profileAt, roadTapers } from '../../core/network/roadBlend';
-import { DEFAULT_GREEN, turnKey, type DesignDocument, type Junction, type LngLat } from '../../core/types';
-import { carriagewayOffset, designSpec, halfWidth, MPH, osmSpec, priorityRank } from './defaults';
+import { profileAt, roadTapers, type RoadTapers } from '../../core/network/roadBlend';
+import { baseLanes, laneLayout } from '../../core/network/laneLayout';
+import { carriagewayWidth, reserveWidth } from '../../core/roadPresets';
+import { DEFAULT_GREEN, turnKey, type DesignDocument, type Junction, type LaneChange, type LngLat, type Road } from '../../core/types';
+import { carriagewayOffset, carriagewayOffsetBack, designSpec, halfWidth, lanesBack, MPH, osmSpec, priorityRank, reversedSpec } from './defaults';
 import type { TileRoad } from './tiles';
 import type { NodeControl, RoadGraph, RoadSpec, SimLink, SimNode, SimPath, SourceLine, Turn, XY } from './types';
 
@@ -150,7 +152,7 @@ class Keys {
 }
 
 interface Cut { s: number; key: string }
-interface WorkLine extends SourceLine { cum: number[]; length: number; cuts: Cut[]; roadId?: string }
+interface WorkLine extends SourceLine { cum: number[]; length: number; cuts: Cut[]; roadId?: string; startKey?: string; endKey?: string }
 
 interface Edge {
   xy: XY[];
@@ -176,13 +178,13 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
     if (level && xy.length >= 2) structs.push({ xy: dedupe(xy), level, reach: halfWidth(spec) + 1.5 });
   };
   const brunnelLevel = (b: unknown) => (b === 'bridge' ? 1 : b === 'tunnel' ? -1 : 0);
-  const addLine = (xy: XY[], spec: RoadSpec, roadId?: string) => {
+  const addLine = (xy: XY[], spec: RoadSpec, roadId?: string, startKey?: string, endKey?: string) => {
     let pts = dedupe(xy);
     if (pts.length < 2) return;
     if (spec.oneway === -1) { pts = pts.slice().reverse(); spec = { ...spec, oneway: 1 }; }
     const cum = cumulative(pts);
     if (cum[cum.length - 1] < 0.5) return;
-    lines.push({ xy: pts, spec, cum, length: cum[cum.length - 1], cuts: [], roadId });
+    lines.push({ xy: pts, spec, cum, length: cum[cum.length - 1], cuts: [], roadId, startKey, endKey });
   };
   const hidden = new Set(doc.osmEdits.map((ed) => String(ed.osmId)));
   for (const r of input.osmRoads) {
@@ -204,33 +206,43 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
    * carriageway runs from the centreline at a distance along the road, as
    * drawn (the carriageways converge onto the other road's own lanes).
    */
-  const tapered = new Map<string, { xy: XY[]; cum: number[]; offsetAt: (along: number) => number }>();
-  if (doc.roads.some((r) => r.properties.dual)) {
-    const tapers = roadTapers(doc, new Map(doc.roads.map((r) => { const g = roadGeometry(r); return [r.id, { line: g.line, length: g.length }] as const; })));
-    for (const road of doc.roads) {
-      const tp = tapers.get(road.id);
-      if (!road.properties.dual || !tp) continue;
-      const g = roadGeometry(road, proj);
-      const own = carriagewayOffset(designSpec(road.properties, road.id));
-      tapered.set(road.id, {
-        xy: g.xy, cum: g.cum,
-        offsetAt: (along) => {
-          const pr = profileAt(road, along, g.length, tp);
-          if (!pr.taper || !pr.link) return own;
-          const l = pr.link;
-          // Where it meets: the other carriageways of a dual, or the lanes of a single road.
-          const target = l.dual ? (l.reserve + (l.width - l.reserve) / 2) / 2 : l.width / 4;
-          const t = 1 - pr.mix;
-          return target + (own - target) * t;
-        },
-      });
-    }
+  const tapered = new Map<string, { xy: XY[]; cum: number[]; offsetAt: (along: number, own: number) => number }>();
+  const allTapers = doc.roads.length
+    ? roadTapers(doc, new Map(doc.roads.map((r) => { const g = roadGeometry(r); return [r.id, { line: g.line, length: g.length }] as const; })))
+    : new Map<string, RoadTapers>();
+  for (const road of doc.roads) {
+    const tp = allTapers.get(road.id);
+    if (!road.properties.dual || !tp) continue;
+    const g = roadGeometry(road, proj);
+    tapered.set(road.id, {
+      xy: g.xy, cum: g.cum,
+      offsetAt: (along, own) => {
+        const pr = profileAt(road, along, g.length, tp);
+        if (!pr.taper || !pr.link) return own;
+        const l = pr.link;
+        // Where it meets: the other carriageways of a dual, or the lanes of a single road.
+        const target = l.dual ? (l.reserve + (l.width - l.reserve) / 2) / 2 : l.width / 4;
+        const t = 1 - pr.mix;
+        return target + (own - target) * t;
+      },
+    });
   }
+  /** Where a designed road's lanes change: the side the lane is gained or dropped on, each way. */
+  const laneSides = new Map<string, { dir: XY; fwd?: LaneChange['side']; back?: LaneChange['side'] }>();
   for (const road of doc.roads) {
     const g = roadGeometry(road, proj);
     if (g.length < 1) continue;
-    const spec = designSpec(road.properties, road.id);
-    addLine(g.xy, spec, road.id);
+    const sections = designSections(road, g.length, allTapers.get(road.id));
+    if (sections.length === 1) addLine(g.xy, sections[0].spec, road.id);
+    else {
+      sections.forEach((sec, k) => {
+        const startKey = k === 0 ? undefined : `S:${road.id}:${k}`;
+        const endKey = k === sections.length - 1 ? undefined : `S:${road.id}:${k + 1}`;
+        addLine(slice(g.xy, sec.from, sec.to, g.cum), sec.spec, road.id, startKey, endKey);
+        if (k > 0) laneSides.set(`S:${road.id}:${k}`, { dir: pointAt(g.xy, sec.from, g.cum).dir, ...sec.change });
+      });
+    }
+    const spec = sections[0].spec;
     for (const st of road.structures ?? []) {
       if (st.to - st.from > 0.5) addStructure(slice(g.xy, Math.max(0, st.from), Math.min(g.length, st.to), g.cum), st.kind === 'bridge' ? 1 : -1, spec);
     }
@@ -264,7 +276,7 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
   // Designed roads: their ends.
   for (let i = osmCount; i < lines.length; i++) {
     const L = lines[i];
-    L.cuts.push({ s: 0, key: `E:${L.roadId}:0` }, { s: L.length, key: `E:${L.roadId}:1` });
+    L.cuts.push({ s: 0, key: L.startKey ?? `E:${L.roadId}:0` }, { s: L.length, key: L.endKey ?? `E:${L.roadId}:1` });
   }
   /** Add a cut to a line at distance s, reusing a cut already there. */
   const cutAt = (L: WorkLine, at: number, key: string) => {
@@ -373,12 +385,14 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
   for (let i = osmCount; i < lines.length; i++) {
     const L = lines[i];
     for (const end of [0, 1] as const) {
+      // (Where a road's lanes change it simply carries on.)
+      if ((end === 0 ? L.startKey : L.endKey) !== undefined) continue;
       const endKey = `E:${L.roadId}:${end}`;
       if (keys.root(endKey).startsWith('J:')) continue;
       const P = end === 0 ? L.xy[0] : L.xy[L.xy.length - 1];
       let best: { L: WorkLine; along: number; d: number } | null = null;
       for (const M of lines) {
-        if (M === L) continue;
+        if (M === L || (M.roadId && M.roadId === L.roadId)) continue;
         const tol = M.roadId ? halfWidth(M.spec) + 1 : Math.max(2, halfWidth(M.spec) * 0.75);
         const near = nearestOnLine(M.xy, P, M.cum);
         if (near.offset <= tol && (!best || near.offset < best.d)) best = { L: M, along: near.along, d: near.offset };
@@ -406,8 +420,33 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
       edges.push({ xy: slice(L.xy, a.s, b.s, L.cum), spec: L.spec, a: a.key, b: b.key });
     }
   }
+  // A roundabout at ground level swallows the road junctions inside its ring
+  // (a real junction it was placed over is often several map nodes a few
+  // metres apart): their roads become arms of the ring, and the pieces of road
+  // between them, inside the ring, go. (Left as nodes of their own, those
+  // pieces became extra arms out of order round the ring, whose links then
+  // ran almost all the way round over the others: traffic on them could not
+  // see each other, and the roundabout locked up.)
+  const rings = new Map<string, { P: XY; r: number }>();
+  for (const j of doc.junctions) {
+    if (!isRoundabout(j) || isOverhead(j)) continue;
+    const P = proj.toLocal(j.position), key = `J:${j.id}`, r = j.roundaboutRadius;
+    rings.set(key, { P, r });
+    for (const ed of edges) {
+      for (const [k, p] of [[ed.a, ed.xy[0]], [ed.b, ed.xy[ed.xy.length - 1]]] as const) {
+        // (Never another designed junction: each keeps its own node.)
+        if (Math.hypot(p[0] - P[0], p[1] - P[1]) < r && !keys.root(k).startsWith('J:')) keys.union(key, k);
+      }
+    }
+  }
   for (const ed of edges) { ed.a = keys.root(ed.a); ed.b = keys.root(ed.b); }
-  edges = edges.filter((ed) => !(ed.a === ed.b && lineLen(ed.xy) < 2));
+  edges = edges.filter((ed) => {
+    if (ed.a !== ed.b) return true;
+    const ring = rings.get(ed.a);
+    if (!ring) return lineLen(ed.xy) >= 2;
+    // (A loop that leaves the ring and comes back is a road of its own.)
+    return ed.xy.some((p) => Math.hypot(p[0] - ring.P[0], p[1] - ring.P[1]) > ring.r + 10);
+  });
   edges = mergeContinuations(edges);
 
   // 4. Nodes ---------------------------------------------------------------------------------
@@ -450,8 +489,13 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
       control = 'signals'; radius = maxHalf + 2;
     } else if (inc.length === 2) {
       control = 'none';
-      const offs = inc.map((x) => carriagewayOffset(edges[x.edge].spec));
-      radius = Math.abs(offs[0] - offs[1]) > 0.3 ? 6 + 2 * Math.abs(offs[0] - offs[1]) : 0;
+      // Each way's carriageway on one side and the other, both taken in the same direction of travel (into the node, then out).
+      const sp = [
+        inc[0].atStart ? reversedSpec(edges[inc[0].edge].spec) : edges[inc[0].edge].spec,
+        inc[1].atStart ? edges[inc[1].edge].spec : reversedSpec(edges[inc[1].edge].spec),
+      ];
+      const d = Math.max(Math.abs(carriagewayOffset(sp[0]) - carriagewayOffset(sp[1])), Math.abs(carriagewayOffsetBack(sp[0]) - carriagewayOffsetBack(sp[1])));
+      radius = d > 0.3 ? 6 + 2 * d : 0;
       if (j) radius = Math.max(radius, maxHalf + 1);
     } else {
       control = 'priority'; radius = j ? maxHalf + 2 : maxHalf * 0.9;
@@ -463,11 +507,11 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
 
   // 5. Links -----------------------------------------------------------------------------------
   const links: SimLink[] = [];
-  const makeLink = (edge: number, from: number, to: number, line: XY[], spec: RoadSpec): number => {
+  const makeLink = (edge: number, from: number, to: number, line: XY[], spec: RoadSpec, lanes = spec.lanesPerDir): number => {
     const cum = cumulative(line);
     const id = links.length;
     links.push({
-      id, edge, from, to, line, cum, length: cum[cum.length - 1], lanes: spec.lanesPerDir, laneWidth: spec.laneWidth,
+      id, edge, from, to, line, cum, length: cum[cum.length - 1], lanes, laneWidth: spec.laneWidth,
       speed: spec.speed, spec, paths: [], yields: false,
     });
     nodes[from].out.push(id);
@@ -480,18 +524,18 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
     if (ta + tb > L * 0.8) { const k = (L * 0.8) / (ta + tb); ta *= k; tb *= k; }
     const c = slice(ed.xy, ta, L - tb);
     const [na, nb] = edgeNodes[i];
-    const off = carriagewayOffset(ed.spec);
+    const off = carriagewayOffset(ed.spec), offB = carriagewayOffsetBack(ed.spec);
     const T = ed.spec.source === 'design' && ed.spec.dual ? tapered.get(ed.spec.refId) : undefined;
-    if (ed.spec.oneway === 1) makeLink(i, na, nb, c, ed.spec);
+    if (ed.spec.oneway === 1) makeLink(i, na, nb, ed.spec.offF ? offsetLine(c, ed.spec.offF) : c, ed.spec);
     else if (T) {
       // Tapering: the carriageways follow the drawn road in to where it meets the other road.
       const pts = densify(c, 4).points;
-      const offs = pts.map((p) => T.offsetAt(nearestOnLine(T.xy, p, T.cum).along));
-      makeLink(i, na, nb, offsetLine(pts, offs), ed.spec);
-      makeLink(i, nb, na, offsetLine(pts, offs.map((d) => -d)).reverse(), ed.spec);
+      const along = pts.map((p) => nearestOnLine(T.xy, p, T.cum).along);
+      makeLink(i, na, nb, offsetLine(pts, along.map((a) => T.offsetAt(a, off))), ed.spec);
+      makeLink(i, nb, na, offsetLine(pts, along.map((a) => -T.offsetAt(a, offB))).reverse(), ed.spec, lanesBack(ed.spec));
     } else {
       makeLink(i, na, nb, off ? offsetLine(c, off) : c, ed.spec);
-      makeLink(i, nb, na, (off ? offsetLine(c, -off) : c.slice()).reverse(), ed.spec);
+      makeLink(i, nb, na, (offB ? offsetLine(c, -offB) : c.slice()).reverse(), ed.spec, lanesBack(ed.spec));
     }
   });
 
@@ -509,10 +553,13 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
   // steer their ends onto the nearside edge of the carriageway they join or
   // leave, so traffic tapers into (or out of) lane 1 instead of crossing the
   // other lanes.
-  alignSlipsToCarriageways(nodes, links);
+  const slipJoins = alignSlipsToCarriageways(nodes, links);
 
   // Real roundabouts (the tiles don't mark them): found by their shape.
   detectRoundabouts(nodes, links);
+
+  const laneSideAt = new Map<number, { dir: XY; fwd?: LaneChange['side']; back?: LaneChange['side'] }>();
+  for (const [key, info] of laneSides) { const id = nodeIndex.get(keys.root(key)); if (id !== undefined) laneSideAt.set(id, info); }
 
   // 6. Paths -------------------------------------------------------------------------------------
   const paths: SimPath[] = [];
@@ -582,7 +629,19 @@ export function buildRoadGraph(input: BuildInput): RoadGraph {
           return Math.abs(turnAngle(endDir(links[ci].line), dOut)) < (20 * Math.PI) / 180;
         }) ? (cross(dOut, sub(A.line[A.line.length - 1], B.line[0])) > 0 ? 'left' : 'right') : null;
         if (joinSide) turn = joinSide;
-        for (const [fromLane, toLane] of joinSide ? joinMapping(A.lanes, B.lanes, joinSide) : laneMapping(A.lanes, B.lanes, ringMove ? 'straight' : turn)) {
+        // A road steered in beside the nearside lane (see alignSlipsToCarriageways)
+        // merges into it, every lane of it: none cuts across the lanes beyond.
+        const slipJoin = slipJoins.has(li) && B.spec.dual && B.spec.refId !== A.spec.refId;
+        // Where a designed road gains or drops a lane: the lanes on the other side run straight on.
+        const changeSide = turn === 'straight' && laneSideAt.has(nd.id) && A.spec.refId === B.spec.refId ? (() => {
+          const info = laneSideAt.get(nd.id)!;
+          return dot(dIn, info.dir) > 0 ? info.fwd : info.back;
+        })() : undefined;
+        const mapping = slipJoin ? joinMapping(A.lanes, B.lanes, 'left')
+          : joinSide ? joinMapping(A.lanes, B.lanes, joinSide)
+          : changeSide ? sidedMapping(A.lanes, B.lanes, changeSide)
+          : laneMapping(A.lanes, B.lanes, ringMove ? 'straight' : turn);
+        for (const [fromLane, toLane] of mapping) {
           const p0 = add(A.line[A.line.length - 1], scale(perp(dIn), laneOffset(A, fromLane)));
           const p1 = add(B.line[0], scale(perp(dOut), laneOffset(B, toLane)));
           const line = bezier(p0, dIn, p1, dOut);
@@ -708,7 +767,8 @@ export function linkLevel(L: SimLink, s: number): number {
   return 0;
 }
 
-function alignSlipsToCarriageways(nodes: SimNode[], links: SimLink[]): void {
+function alignSlipsToCarriageways(nodes: SimNode[], links: SimLink[]): Set<number> {
+  const joined = new Set<number>();
   const BLEND = 80;
   const reshape = (L: SimLink, target: XY, atEnd: boolean) => {
     const from = atEnd ? L.line[L.line.length - 1] : L.line[0];
@@ -730,38 +790,46 @@ function alignSlipsToCarriageways(nodes: SimNode[], links: SimLink[]): void {
    * (or starts) now, at least 10 m short of (or past) the carriageway's own
    * end, so the movement between them is a gentle taper.
    */
-  const nearside = (B: SimLink, atStart: boolean, slipEnd: XY): XY => {
+  const nearside = (B: SimLink, atStart: boolean, slipEnd: XY, A: SimLink): XY => {
     const p = atStart ? B.line[0] : B.line[B.line.length - 1];
     const d = atStart ? startDir(B.line) : endDir(B.line);
     const along = dot(sub(slipEnd, p), d);
     const at = atStart ? Math.min(along, -10) : Math.max(along, 10);
-    return add(add(p, scale(d, at)), scale(perp(d), laneOffset(B, 0) + B.laneWidth));
+    // (The slip's lanes just beyond the carriageway's nearside edge.)
+    return add(add(p, scale(d, at)), scale(perp(d), laneOffset(B, 0) + (B.laneWidth + A.lanes * A.laneWidth) / 2));
   };
+  // Slip roads, and any other road that runs into (or out of) a dual
+  // carriageway at a shallow angle the way a slip road does (an A road
+  // drawn to join a motorway): not another piece of the same road.
+  const slipLike = (A: SimLink, B: SimLink, along: number) => A.spec.refId !== B.spec.refId
+    && (A.spec.ramp ? !A.spec.dual && along > 0.5 : along > Math.cos((35 * Math.PI) / 180));
   for (const nd of nodes) {
     if (nd.junctionId || nd.control === 'gateway') continue;
     const isDual = (l: number) => links[l].spec.dual && links[l].spec.source === 'design' && !links[l].ring;
     for (const ai of nd.in) {
       const A = links[ai];
-      if (!A.spec.ramp || A.spec.dual) continue;
+      if (A.spec.ramp && A.spec.dual) continue;
       const dA = endDir(A.line);
       // The carriageway it joins: on its own side, heading the same general way.
-      const Bs = nd.out.filter((bo) => isDual(bo) && links[bo].edge !== A.edge && dot(dA, startDir(links[bo].line)) > 0.5);
+      const Bs = nd.out.filter((bo) => isDual(bo) && links[bo].edge !== A.edge && slipLike(A, links[bo], dot(dA, startDir(links[bo].line))));
       if (Bs.length !== 1) continue;
       const B = links[Bs[0]];
-      if (!nd.in.some((ci) => isDual(ci) && links[ci].edge !== A.edge && dot(endDir(links[ci].line), startDir(B.line)) > 0.9)) continue;
-      reshape(A, nearside(B, true, A.line[A.line.length - 1]), true);
+      if (!nd.in.some((ci) => isDual(ci) && links[ci].edge !== A.edge && links[ci].spec.refId === B.spec.refId && dot(endDir(links[ci].line), startDir(B.line)) > 0.9)) continue;
+      reshape(A, nearside(B, true, A.line[A.line.length - 1], A), true);
+      joined.add(A.id);
     }
     for (const ao of nd.out) {
       const A = links[ao];
-      if (!A.spec.ramp || A.spec.dual) continue;
+      if (A.spec.ramp && A.spec.dual) continue;
       const dA = startDir(A.line);
-      const Cs = nd.in.filter((ci) => isDual(ci) && links[ci].edge !== A.edge && dot(dA, endDir(links[ci].line)) > 0.5);
+      const Cs = nd.in.filter((ci) => isDual(ci) && links[ci].edge !== A.edge && slipLike(A, links[ci], dot(dA, endDir(links[ci].line))));
       if (Cs.length !== 1) continue;
       const C = links[Cs[0]];
-      if (!nd.out.some((bo) => isDual(bo) && links[bo].edge !== A.edge && dot(startDir(links[bo].line), endDir(C.line)) > 0.9)) continue;
-      reshape(A, nearside(C, false, A.line[0]), false);
+      if (!nd.out.some((bo) => isDual(bo) && links[bo].edge !== A.edge && links[bo].spec.refId === C.spec.refId && dot(startDir(links[bo].line), endDir(C.line)) > 0.9)) continue;
+      reshape(A, nearside(C, false, A.line[0], A), false);
     }
   }
+  return joined;
 }
 
 /**
@@ -843,6 +911,20 @@ function laneMapping(nIn: number, nOut: number, turn: Turn): [number, number][] 
   return out;
 }
 
+/**
+ * Lane pairs where a lane is gained or dropped on one side (lane 0 is the
+ * nearside one): the lanes on the other side carry straight on; a lane that
+ * ends merges into its neighbour, and a new lane is also reached from the one
+ * beside it.
+ */
+function sidedMapping(nIn: number, nOut: number, side: LaneChange['side']): [number, number][] {
+  const out: [number, number][] = [];
+  const k = side === 'nearside' ? nOut - nIn : 0;
+  for (let i = 0; i < nIn; i++) out.push([i, Math.min(nOut - 1, Math.max(0, i + k))]);
+  if (nOut > nIn) out.push(side === 'nearside' ? [0, 0] : [nIn - 1, nOut - 1]);
+  return out;
+}
+
 /** Lane pairs for traffic joining a road from one side: every lane into the lane on that side. */
 function joinMapping(nIn: number, nOut: number, side: 'left' | 'right'): [number, number][] {
   const to = side === 'left' ? 0 : nOut - 1;
@@ -909,11 +991,58 @@ function signalPhases(nd: SimNode, links: SimLink[], j: Junction | undefined, ar
   return { phases, greens };
 }
 
+/**
+ * A designed road cut where its lanes change (half-way along each taper):
+ * each section with the lanes each way has there, and how far each way's
+ * carriageway is from the centreline (a lane is gained or dropped at the
+ * outer edge). A road whose lanes don't change is one section.
+ */
+function designSections(road: Road, length: number, tapers: RoadTapers | undefined): { from: number; to: number; spec: RoadSpec; change?: { fwd?: LaneChange['side']; back?: LaneChange['side'] } }[] {
+  const p = road.properties;
+  const spec = designSpec(p, road.id);
+  const layout = laneLayout(road, tapers);
+  const marks = [
+    ...layout.fwd.zones.map((z) => ({ at: (z.from + z.to) / 2, fwd: z.change.side })),
+    ...(layout.back?.zones ?? []).map((z) => ({ at: (z.from + z.to) / 2, back: z.change.side })),
+  ].filter((m) => m.at > 1 && m.at < length - 1).sort((a, b) => a.at - b.at);
+  if (!marks.length) return [{ from: 0, to: length, spec }];
+  const cuts: { at: number; fwd?: LaneChange['side']; back?: LaneChange['side'] }[] = [];
+  for (const m of marks) {
+    const last = cuts[cuts.length - 1];
+    if (last && m.at - last.at < 2) Object.assign(last, 'fwd' in m ? { fwd: m.fwd } : { back: m.back });
+    else cuts.push({ ...m });
+  }
+  const b0 = baseLanes(p);
+  const lw = layout.lw;
+  const W0 = carriagewayWidth(p);
+  const bounds = [0, ...cuts.map((c) => c.at), length];
+  return bounds.slice(1).map((to, k) => {
+    const from = bounds[k];
+    const mid = (from + to) / 2;
+    const f = layout.fwd.whole(mid), b = layout.back ? layout.back.whole(mid) : 0;
+    const eF = (f - layout.fwd.base) * lw, eB = layout.back ? (b - layout.back.base) * lw : 0;
+    let sec: RoadSpec;
+    if (p.dual) {
+      const r = reserveWidth(p);
+      sec = { ...spec, lanesPerDir: f, lanesBack: b, offF: (r + W0 + eF) / 2, offB: (r + W0 + eB) / 2, width: 2 * W0 + r + eF + eB };
+    } else if (spec.oneway) {
+      sec = { ...spec, lanesPerDir: f, offF: eF / 2, width: W0 + eF };
+    } else {
+      // Each way's lanes either side of the crown; a lane gained widens the road on that side.
+      const crown = ((b0.back - b0.fwd) * lw) / 2;
+      const left = W0 / 2 + eF, right = W0 / 2 + eB;
+      sec = { ...spec, lanesPerDir: f, lanesBack: b, offF: (crown + left) / 2, offB: (right - crown) / 2, width: W0 + eF + eB };
+    }
+    return { from, to, spec: sec, ...(k > 0 ? { change: { fwd: cuts[k - 1].fwd, back: cuts[k - 1].back } } : {}) };
+  });
+}
+
 /** Join edges that simply continue into each other (same attributes, no junction): one pass, incremental. */
 function mergeContinuations(edges: Edge[]): Edge[] {
   const same = (a: RoadSpec, b: RoadSpec) =>
     a.source === b.source && a.roadClass === b.roadClass && a.ramp === b.ramp && a.oneway === b.oneway && a.dual === b.dual &&
-    a.lanesPerDir === b.lanesPerDir && a.width === b.width && a.reserve === b.reserve && a.speed === b.speed &&
+    a.lanesPerDir === b.lanesPerDir && a.lanesBack === b.lanesBack && a.offF === b.offF && a.offB === b.offB &&
+    a.width === b.width && a.reserve === b.reserve && a.speed === b.speed &&
     (a.source === 'osm' || a.refId === b.refId);
   const list = edges.slice();
   const alive = list.map(() => true);
@@ -921,7 +1050,7 @@ function mergeContinuations(edges: Edge[]): Edge[] {
   const attach = (i: number) => { for (const k of [list[i].a, list[i].b]) { if (!at.has(k)) at.set(k, new Set()); at.get(k)!.add(i); } };
   const detach = (i: number) => { for (const k of [list[i].a, list[i].b]) at.get(k)?.delete(i); };
   list.forEach((_, i) => attach(i));
-  const rev = (ed: Edge): Edge => ({ ...ed, xy: ed.xy.slice().reverse(), a: ed.b, b: ed.a });
+  const rev = (ed: Edge): Edge => ({ ...ed, xy: ed.xy.slice().reverse(), a: ed.b, b: ed.a, spec: reversedSpec(ed.spec) });
   /** The edge oriented so that `key` is at its end 'a' or 'b' (two-way edges may flip). */
   const orient = (ed: Edge, key: string, end: 'a' | 'b'): Edge | null => {
     if (ed[end] === key) return ed;
@@ -1053,10 +1182,19 @@ function buildRing(
   centre.in = [];
   centre.out = [];
   centre.control = 'none';
+  // Clockwise round the ring as the nodes actually lie, whatever the arms'
+  // order: ring links never overlap each other.
+  const order = ringNodes.map((_, k) => k);
+  const from0 = (t: number) => { let d = ringAngles[0] - t; while (d < 0) d += TAU; while (d >= TAU) d -= TAU; return d; };
+  order.sort((a, b) => from0(ringAngles[a]) - from0(ringAngles[b]));
+  const sortedNodes = order.map((k) => ringNodes[k]), sortedAngles = order.map((k) => ringAngles[k]);
+  ringNodes.splice(0, ringNodes.length, ...sortedNodes);
+  ringAngles.splice(0, ringAngles.length, ...sortedAngles);
   ringNodes.forEach((n, k) => {
     const t0 = ringAngles[k];
     let t1 = ringAngles[(k + 1) % ringNodes.length];
     while (t1 >= t0) t1 -= TAU;
+    while (t0 - t1 > TAU) t1 += TAU; // (never more than once round)
     const steps = Math.max(3, Math.ceil(((t0 - t1) * Rc) / 2));
     const arc: XY[] = [];
     for (let s = 0; s <= steps; s++) {
