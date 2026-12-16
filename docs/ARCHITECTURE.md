@@ -116,7 +116,22 @@ base map: the roads overlap, with every casing drawn beneath every road fill.
 Roundabouts get a circulatory carriageway drawn over the approaching roads and
 an island; the arms run straight into the ring (entry/exit flares were removed
 because their fillets glitched where arms meet at awkward angles). Arms can be
-excluded.
+excluded. A road that runs through a roundabout counts as two arms, and the
+graph builder cuts it at the ring. A roundabout with `overhead: true`
+(`isOverhead`) sits on a bridge: only roads that end at its ring are arms, the
+road beneath is neither cut nor joined, the ring links are raised to level 1
+for the traffic, and the map draws it with the bridge-level junction layers.
+The **R’bout** tool (`roundaboutTool.ts`, `designOps.placeRoundabout`) places
+one with no roads; road ends drawn within the ring's radius snap to it
+(`MapController.snap`).
+
+A real road can be **upgraded** (`designOps.upgradeOsmRoad`): its OSM way is
+fetched, the line under the click becomes a designed road with the same course
+and `upgradedFrom` set, and that stretch of the real road is removed in the same
+undo step; the graph builder joins the side roads that met the real road at its
+vertices. Where a dual carriageway ends, both carriageways join the road that
+carries on (the no-crossing-the-reserve rule only applies where the same dual
+road continues through the node).
 
 Arms know whether traffic can enter (`inbound`) and leave (`outbound`) by them
 (a one-way road only one of the two). A junction may carry `bannedTurns`
@@ -212,7 +227,7 @@ Traffic is a separate, optional feature that only *reads* the design. See
 | Part | Where | What it does |
 |---|---|---|
 | Road graph | `sim/network/` | Builds directed links (one per carriageway, with lanes), lane-to-lane connector paths through junctions, conflicts between paths, priority, signal phases and roundabout rings from the z14 vector tiles plus the design document |
-| Engine | `sim/engine/` | Intelligent Driver Model car-following, junction entry (signals, give way, gap acceptance, zip merging), lane changes, flow-based demand and shortest-time routing over destination trees. Deterministic for a seed; 10 steps per simulated second |
+| Engine | `sim/engine/` | Intelligent Driver Model car-following, junction entry (signals, give way, gap acceptance, zip merging), lane changes, demand from the buildings on the map (or between road ends) and shortest-time routing over destination trees. Deterministic for a seed; 10 steps per simulated second |
 | Worker | `sim/worker.ts` | Runs the engine off the main thread: fetches tiles, rebuilds on design or area changes (carrying vehicles over), streams 20 frames per second as one transferable `Float32Array` (`sim/protocol.ts`) |
 | Renderer | `map/traffic/vehicleLayer.ts` | One MapLibre custom WebGL layer: all vehicles in a single instanced draw call, shaped in the fragment shader, interpolated between frames; no DOM element or map feature per vehicle |
 | Density overlay | `sim/engine/density.ts`, `map/traffic/densityLayer.ts` | Congestion level 0–4 per link (speed ratio, occupancy, queues, smoothed); a MapLibre line layer per direction, coloured by feature state, fading out as the vehicles fade in |
@@ -351,6 +366,37 @@ the whole area locked. Two feedbacks stop that, as in real life:
   way). Busy pinch points then carry what they can and the area holds a steady
   number of vehicles. `EngineOptions.respondToDelay: false` keeps demand fixed,
   which the junction tests use to load a junction at a set flow.
+
+**Trips from buildings** (`sim/engine/demand.ts`). The tiles' building outlines
+become places (`placePoints`): one per building over 15 m², weighted by floor
+area (area ÷ 120 m², 0.4–8), flagged as taking deliveries when within 60 m of a
+shop, café, pub, fuel station or hospital point or inside industrial,
+commercial, retail, railway or hospital land use (`DecodedTile.goodsAreas`,
+`goodsPoints`). `mainNetwork` finds the largest strongly connected set of links,
+counting road ends as joined through the world outside, so a tree of roads is
+still one piece; `joinedToMain` then marks, by real movements only, the links
+you can drive from into it (somewhere to start) and get to from it (somewhere
+to go). `assignPlaces` gives each place to the nearest link within 70 m that
+can take frontages (not motorways, trunk roads, slips or roundabouts), split
+half and half with the other direction of a two-way road, and records the
+stretch along it the places front onto. The engine keeps the road ends' total
+flow (it sets how much traffic the area has) but hands at least 35 % of it, and
+all but the through traffic, to the places: through traffic enters and leaves
+only at road ends on motorways, trunk roads, dual carriageways and one-way
+primary roads. A car starts part way along its place's stretch in the nearside
+lane, pulling out slowly, and leaves the road at a point along the stretch of
+its destination (`arrivalSpot`; where that link is also a way out of the area,
+a share by weight drives on out). Vans and lorries start and end only at
+delivery places or as through traffic; a few delivery places are always kept
+among the 48 destinations. With no buildings (`places` empty or absent) the
+engine runs between road ends exactly as before, with the same random
+sequence.
+
+Junctions keep clear: a vehicle whose movement crosses others enters only with
+room beyond (`exitHasRoom`), and the room a moving queue will make is not
+counted where its head is about to stop at its own junction, so two short
+links between staggered junctions don't fill with drivers each waiting on the
+other.
 
 Vehicles are drawn by two instances of the vehicle layer. The graph builder
 marks where each link runs over a bridge or through a tunnel (`SimLink.levels`,

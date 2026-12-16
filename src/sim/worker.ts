@@ -11,6 +11,7 @@ import { DensityTracker } from './engine/density';
 import { IncidentGenerator, INCIDENTS_OFF, type IncidentSettings } from './events/incidents';
 import { EventManager } from './events/manager';
 import type { TrafficEventDef } from './events/types';
+import { placePoints } from './engine/demand';
 import { TrafficEngine } from './engine/engine';
 import { buildRoadGraph } from './network/build';
 import { decodeTile, mergeStations, tilesBounds, tilesForBounds, type DecodedTile, type TileKey, type TileRoad, type TileStation } from './network/tiles';
@@ -155,7 +156,7 @@ async function build(fresh: boolean, moved = false): Promise<void> {
       if (!r) {
         const url = template.replace('{z}', '14').replace('{x}', String(t.x)).replace('{y}', String(t.y));
         const res = await fetch(url);
-        r = res.ok ? decodeTile(await res.arrayBuffer(), t) : { roads: [], stations: [], buildings: [] };
+        r = res.ok ? decodeTile(await res.arrayBuffer(), t) : { roads: [], stations: [], buildings: [], goodsAreas: [], goodsPoints: [] };
         tileCache.set(key, r);
       }
       roads.push(...r.roads);
@@ -166,8 +167,11 @@ async function build(fresh: boolean, moved = false): Promise<void> {
     const origin: [number, number] = [(area[0] + area[2]) / 2, (area[1] + area[3]) / 2];
     const graph = buildRoadGraph({ origin, bounds: area, osmRoads: roads, doc });
     if (gen !== generation) return;
-    const next = new TrafficEngine(graph, { seed: seed++, density: settings.density });
     const proj = createLocalProjection(origin);
+    // Trips start and end at the buildings in the area.
+    const cached = tiles.map((t) => tileCache.get(`${t.x}/${t.y}`)).filter((x): x is DecodedTile => !!x);
+    const places = placePoints(cached.flatMap((c) => c.buildings), cached.flatMap((c) => c.goodsAreas), cached.flatMap((c) => c.goodsPoints), proj.toLocal);
+    const next = new TrafficEngine(graph, { seed: seed++, density: settings.density, places });
     const lat0 = (origin[1] * Math.PI) / 180;
     const nextFrame: NonNullable<typeof frame> = {
       origin: [mercX(origin[0]), mercY(origin[1])],

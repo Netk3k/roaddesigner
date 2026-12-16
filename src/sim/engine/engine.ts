@@ -19,6 +19,7 @@ import { cross, dot, sub, type XY } from '../../core/geometry/polyline';
 import { laneOffset, linkLevel } from '../network/build';
 import type { RoadGraph, SimLink, SimPath } from '../network/types';
 import { DEFAULT_ALL_RED, DEFAULT_GREEN, SIGNAL_AMBER } from '../../core/types';
+import { assignPlaces, joinedToMain, mainNetwork, type PlacePoint } from './demand';
 import { createRandom, pickWeighted } from './random';
 import { Router } from './routing';
 import { EMERGENCY_SIZE, VEHICLE_KINDS, VEHICLE_PARAMS, vehicleMix, type EmergencyKind, type VehicleKind, type VehicleParams } from './vehicleTypes';
@@ -167,6 +168,12 @@ export interface EngineOptions {
    * pass at a set flow).
    */
   respondToDelay?: boolean;
+  /**
+   * Buildings (local metres): trips start and end at them, and only through
+   * traffic uses the area's edges, on motorways and dual carriageways.
+   * Absent or none near a road: trips run between road ends.
+   */
+  places?: PlacePoint[];
 }
 
 export interface LinkStats {
@@ -245,6 +252,28 @@ export class TrafficEngine {
   private entrySet = new Set<number>();
   private exitW: Float64Array;
   private exitTotal = 0;
+  /** Destinations for vans and lorries (deliveries, or through traffic): weights aligned with `exits`. */
+  private exitGoodsW: Float64Array;
+  private exitGoodsTotal = 0;
+  /**
+   * Where trips start: road ends (`place` −1) or buildings along a link
+   * (`place` = index into the place arrays), with weights for all traffic and
+   * for vans and lorries.
+   */
+  private origins: { link: number; place: number }[] = [];
+  private originW: Float64Array;
+  private originTotal = 0;
+  private originGoodsW: Float64Array;
+  private originGoodsTotal = 0;
+  /** Buildings per link: index into the place arrays (−1: none), and the stretch they front onto. */
+  private placeOf: Int32Array;
+  /** Of the traffic heading for a link that is both a way out of the area and has buildings, the share leaving the area. */
+  private transitShare: Float32Array;
+  private placeLo: number[] = [];
+  private placeHi: number[] = [];
+  private placeGoods: number[] = [];
+  /** Trips start and end at buildings (see EngineOptions.places). */
+  readonly buildingTrips: boolean = false;
   private spawnBudget = 0;
   /**
    * Measured link times: vehicles on each link (summed once a second) and
@@ -377,24 +406,79 @@ export class TrafficEngine {
     this.exitSet = new Set(this.exits);
     this.entrySet = new Set(this.entries);
     let exitW = this.exits.map((l) => flow(links[l], !!nodes[links[l].to].boundary));
-    // In a big area traffic heads for a limited set of destinations, chosen in
-    // proportion to how much traffic each road end takes, so routing stays fast.
-    if (this.exits.length > MAX_DESTINATIONS) {
-      const keep: number[] = [], keepW: number[] = [];
-      let total = exitW.reduce((a, b) => a + b, 0);
-      const pool = [...this.exits], w = [...exitW];
-      while (keep.length < MAX_DESTINATIONS && total > 0) {
-        const i = pickWeighted(w, total, this.rnd);
-        keep.push(pool[i]); keepW.push(w[i]);
-        total -= w[i];
-        w[i] = 0;
+    this.entryTotal = this.entryW.reduce((a, b) => a + b, 0);
+    let exitGoodsW = exitW.slice();
+    this.placeOf = new Int32Array(links.length).fill(-1);
+    this.transitShare = new Float32Array(links.length);
+    let origins = this.entries.map((link) => ({ link, place: -1 }));
+    let originW = Array.from(this.entryW), originGoodsW = originW.slice();
+
+    // Trips between buildings, plus through traffic on the main roads at the area's edge.
+    const main = opts.places?.length ? mainNetwork(graph) : null;
+    const pl = main ? assignPlaces(graph, opts.places!, joinedToMain(graph, main)) : null;
+    if (main && pl && pl.total > 0) {
+      (this as { buildingTrips: boolean }).buildingTrips = true;
+      const through = (l: SimLink) => l.spec.roadClass === 'motorway' || l.spec.roadClass === 'trunk' || l.spec.dual
+        || (l.spec.oneway !== 0 && l.spec.roadClass === 'primary');
+      const intoMain = new Uint8Array(links.length), outOfMain = new Uint8Array(links.length);
+      for (const p of paths) { if (main[p.to]) intoMain[p.from] = 1; if (main[p.from]) outOfMain[p.to] = 1; }
+      const inT = this.entries.map((l, i) => ({ l, w: this.entryW[i] }))
+        .filter(({ l }) => through(links[l]) && (main[l] || intoMain[l]));
+      const outT = this.exits.map((l, i) => ({ l, w: exitW[i] }))
+        .filter(({ l }) => through(links[l]) && (main[l] || outOfMain[l]));
+      const sum = (xs: { w: number }[]) => xs.reduce((a, x) => a + x.w, 0);
+      // As many trips as before in all (the road ends' flows set the area's traffic); buildings make the rest.
+      const exitAll = exitW.reduce((a, b) => a + b, 0);
+      const inScale = Math.max(this.entryTotal - sum(inT), 0.35 * this.entryTotal) / pl.total;
+      const outScale = Math.max(exitAll - sum(outT), 0.35 * exitAll) / pl.total;
+      pl.links.forEach((l, i) => {
+        this.placeOf[l] = i;
+        this.placeLo.push(pl.lo[i]); this.placeHi.push(pl.hi[i]); this.placeGoods.push(pl.goods[i]);
+      });
+      // (A cul-de-sac's houses: trips start on its way out and end on its way in.)
+      const from = (i: number) => (pl.use[i] & 1 ? 1 : 0), to = (i: number) => (pl.use[i] & 2 ? 1 : 0);
+      origins = [...inT.map(({ l }) => ({ link: l, place: -1 })), ...pl.links.map((link, i) => ({ link, place: i }))];
+      originW = [...inT.map((x) => x.w), ...pl.w.map((w, i) => w * inScale * from(i))];
+      originGoodsW = [...inT.map((x) => x.w), ...pl.goods.map((w, i) => w * inScale * from(i))];
+      this.exits = [...outT.map((x) => x.l), ...pl.links];
+      exitW = [...outT.map((x) => x.w), ...pl.w.map((w, i) => w * outScale * to(i))];
+      exitGoodsW = [...outT.map((x) => x.w), ...pl.goods.map((w, i) => w * outScale * to(i))];
+      for (const { l, w } of outT) {
+        const i = this.placeOf[l];
+        this.transitShare[l] = i < 0 ? 1 : w / (w + pl.w[i] * outScale * to(i));
       }
-      this.exits = keep;
-      exitW = keepW;
+    }
+    this.origins = origins;
+    this.originW = Float64Array.from(originW);
+    this.originGoodsW = Float64Array.from(originGoodsW);
+    this.originTotal = originW.reduce((a, b) => a + b, 0);
+    this.originGoodsTotal = originGoodsW.reduce((a, b) => a + b, 0);
+    // In a big area traffic heads for a limited set of destinations, chosen in
+    // proportion to how much traffic each takes, so routing stays fast (a few
+    // kept for deliveries, so vans and lorries have somewhere to go).
+    if (this.exits.length > MAX_DESTINATIONS) {
+      const keep: number[] = [];
+      const take = (w: number[], n: number) => {
+        let total = w.reduce((a, b) => a + b, 0);
+        w = w.map((x, i) => (keep.includes(i) ? 0 : x));
+        total = w.reduce((a, b) => a + b, 0);
+        while (n-- > 0 && total > 1e-9) {
+          const i = pickWeighted(w, total, this.rnd);
+          keep.push(i);
+          total -= w[i];
+          w[i] = 0;
+        }
+      };
+      if (this.buildingTrips) take(exitGoodsW.slice(), Math.round(MAX_DESTINATIONS / 6));
+      take(exitW.slice(), MAX_DESTINATIONS - keep.length);
+      this.exits = keep.map((i) => this.exits[i]);
+      exitGoodsW = keep.map((i) => exitGoodsW[i]);
+      exitW = keep.map((i) => exitW[i]);
     }
     this.exitW = Float64Array.from(exitW);
-    this.entryTotal = this.entryW.reduce((a, b) => a + b, 0);
+    this.exitGoodsW = Float64Array.from(exitGoodsW);
     this.exitTotal = this.exitW.reduce((a, b) => a + b, 0);
+    this.exitGoodsTotal = this.exitGoodsW.reduce((a, b) => a + b, 0);
 
     this.router = new Router(graph, (p) => this.pathSpeed[p]);
     this.occSum = new Float64Array(links.length);
@@ -474,7 +558,7 @@ export class TrafficEngine {
         }
       }
       if (!best) continue;
-      const route = this.routeFrom(best.link.id);
+      const route = this.routeFrom(best.link.id, c.kind);
       if (!route) continue;
       if (this.placeVehicle(c.kind, route, 0, best.lane, best.s, 1, { id: c.id, speed: c.v, clearance: 0.5 })) placed++;
     }
@@ -527,6 +611,11 @@ export class TrafficEngine {
         // A scenario vehicle at its destination: journey's end.
         done.push(v);
         this.tripEnds.push({ trip: v.trip, id: v.id, time: this.time, arrived: true });
+      } else if (this.buildingTrips && !v.onPath && v.ri >= v.route.length - 1 && this.placeOf[v.link] >= 0 && v.s >= this.arrivalSpot(v) && this.arrivalSpot(v) >= 0) {
+        // At the building it was going to: off the road.
+        done.push(v);
+        this.counters.arrived++;
+        this.outCount[v.link]++;
       } else if (v.wait > STUCK_LIMIT && !v.held && !v.look && !v.flee && !this.queuedForEvent(v)) {
         this.counters.removedStuck++; done.push(v);
         if (v.trip) this.tripEnds.push({ trip: v.trip, id: v.id, time: this.time, arrived: false });
@@ -1115,7 +1204,10 @@ export class TrafficEngine {
       const t = this.laneBase[link] + lane;
       const L = this.trackVeh[t];
       if (L.length) {
-        room += L[0].s - L[0].p.length + Math.min(20, L[0].v * 3); // a moving queue makes room
+        // A moving queue makes room, unless its head is about to stop at its
+        // own line (on a very short link it can't take us as well).
+        const o = L[0], pull = o.committed || o.next < 0 ? 20 : Math.max(0, this.trackLen[t] - o.s - 1);
+        room += o.s - o.p.length + Math.min(pull, o.v * 3);
         return room >= need;
       }
       room += this.trackLen[t];
@@ -1204,7 +1296,7 @@ export class TrafficEngine {
       // No way on to the destination from here: leave the network by any exit from this lane.
       for (const pi of links[v.link].paths) if (paths[pi].fromLane === v.lane) { best = [paths[pi].to]; break; }
       if (best) {
-        const r = this.exitRouteFrom(best[0]);
+        const r = this.exitRouteFrom(best[0], v.kind);
         if (r) best = r;
       }
     }
@@ -1214,9 +1306,9 @@ export class TrafficEngine {
     this.planNext(v);
   }
 
-  private exitRouteFrom(link: number): number[] | null {
+  private exitRouteFrom(link: number, kind?: VehicleKind): number[] | null {
     for (let k = 0; k < 6; k++) {
-      const x = this.exits[pickWeighted(this.exitW, this.exitTotal, this.rnd)];
+      const x = this.pickExit(kind);
       if (x === undefined) return null;
       const r = x === link ? [link] : this.router.route(link, x);
       if (r) return r;
@@ -1705,7 +1797,7 @@ export class TrafficEngine {
     if (base < v.ri + (v.onPath ? 1 : 0)) return;
     const from = v.route[base], out = v.route[n - 1];
     let r: number[] | null = null;
-    for (let k = 0; k < 8 && (!r || r.length < 2 || r[1] === out); k++) r = this.routeFrom(from);
+    for (let k = 0; k < 8 && (!r || r.length < 2 || r[1] === out); k++) r = this.routeFrom(from, v.kind);
     if (!r || r.length < 2 || r[1] === out) return;
     const keep = Math.max(0, v.ri - 6);
     v.route = [...v.route.slice(keep, base), ...r];
@@ -1815,7 +1907,7 @@ export class TrafficEngine {
     v.arriveAt = -1;
     const last = v.route[v.route.length - 1];
     if (this.exitSet.has(last)) return;
-    const more = this.routeFrom(last);
+    const more = this.routeFrom(last, v.kind);
     if (more && more.length > 1) v.route = [...v.route, ...more.slice(1)];
     if (!v.onPath && !v.committed) this.planNext(v);
   }
@@ -1837,31 +1929,73 @@ export class TrafficEngine {
 
   // ---- vehicles in and out ---------------------------------------------------------------------
 
-  private newRoute(): { route: number[]; kind: VehicleKind } | null {
+  /**
+   * A new trip: where it starts (a road end, or `s` metres along a link at a
+   * building), the vehicle, and its route. Vans and lorries only start and
+   * end at places that take deliveries, or are through traffic.
+   */
+  private newRoute(): { route: number[]; kind: VehicleKind; s: number; atPlace: boolean } | null {
     const { links } = this.graph;
+    if (!this.buildingTrips) {
+      // Between road ends.
+      for (let k = 0; k < 5; k++) {
+        const e = this.entries[pickWeighted(this.entryW, this.entryTotal, this.rnd)];
+        if (e === undefined) return null;
+        if (this.router.isClosed(e)) continue; // nothing starts on a closed road
+        const x = this.exits[pickWeighted(this.exitW, this.exitTotal, this.rnd)];
+        if (x === undefined || (x !== e && links[x].to === links[e].from)) continue;
+        const route = this.router.route(e, x);
+        if (!route || (k < 4 && this.turnsBack(route, 0))) continue;
+        return { route, kind: this.pickKind(links[e].spec.roadClass), s: 0, atPlace: false };
+      }
+      return null;
+    }
     for (let k = 0; k < 5; k++) {
-      const e = this.entries[pickWeighted(this.entryW, this.entryTotal, this.rnd)];
-      if (e === undefined) return null;
+      let o = this.origins[pickWeighted(this.originW, this.originTotal, this.rnd)];
+      if (o === undefined) return null;
+      const kind = this.pickKind(links[o.link].spec.roadClass);
+      const goods = kind === 'van' || kind === 'lorry';
+      if (goods && o.place >= 0 && !(this.placeGoods[o.place] > 0)) {
+        o = this.origins[pickWeighted(this.originGoodsW, this.originGoodsTotal, this.rnd)];
+        if (o === undefined) continue;
+      }
+      const e = o.link;
       if (this.router.isClosed(e)) continue; // nothing starts on a closed road
-      const xi = pickWeighted(this.exitW, this.exitTotal, this.rnd);
-      const x = this.exits[xi];
-      if (x === undefined || (x !== e && links[x].to === links[e].from)) continue;
+      const x = this.pickExit(kind);
+      if (x === undefined || (x !== e && links[x].to === links[e].from) || (x === e && o.place >= 0)) continue;
       const route = this.router.route(e, x);
       if (!route || (k < 4 && this.turnsBack(route, 0))) continue;
-      return { route, kind: this.pickKind(links[e].spec.roadClass) };
+      const s = o.place >= 0 ? this.placeLo[o.place] + this.rnd() * (this.placeHi[o.place] - this.placeLo[o.place]) : 0;
+      return { route, kind, s, atPlace: o.place >= 0 };
     }
     return null;
   }
 
+  /** A destination link for a vehicle of this kind (vans and lorries: deliveries or the way out). */
+  private pickExit(kind?: VehicleKind): number | undefined {
+    const goods = this.buildingTrips && (kind === 'van' || kind === 'lorry') && this.exitGoodsTotal > 0;
+    return goods ? this.exits[pickWeighted(this.exitGoodsW, this.exitGoodsTotal, this.rnd)] : this.exits[pickWeighted(this.exitW, this.exitTotal, this.rnd)];
+  }
+
+  /** Where along its last link an ordinary vehicle bound for a building leaves the road (−1: at the end). */
+  private arrivalSpot(v: Vehicle): number {
+    const i = this.placeOf[v.link];
+    if (i < 0 || v.trip || v.siren || v.flee || v.chase || v.look || v.held || v.dest >= 0) return -1;
+    // (Where the road also leaves the area, some are going further.)
+    if (this.transitShare[v.link] > 0 && (v.id * 0.3819660113) % 1 < this.transitShare[v.link]) return -1;
+    const f = (v.id * 0.6180339887) % 1;
+    return this.placeLo[i] + f * (this.placeHi[i] - this.placeLo[i]);
+  }
+
   /** A route from a given link to a randomly chosen road end. */
-  private routeFrom(from: number): number[] | null {
+  private routeFrom(from: number, kind?: VehicleKind): number[] | null {
     if (this.exitSet.has(from) && this.rnd() < 0.3) return [from];
     // Drivers carry on the way they are going: a destination that means
     // turning round (back down a side road, round a short block, through a
     // gap in the central reserve) is only taken when nothing else will do.
     let fallback: number[] | null = null;
     for (let k = 0; k < 12; k++) {
-      const x = this.exits[pickWeighted(this.exitW, this.exitTotal, this.rnd)];
+      const x = this.pickExit(kind);
       if (x === undefined) return null;
       const route = this.router.route(from, x);
       if (!route) continue;
@@ -1915,8 +2049,9 @@ export class TrafficEngine {
       if (slow > 1 && this.rnd() > slow ** -DELAY_ELASTICITY) { this.counters.deterred++; return null; }
     }
     const link = this.graph.links[r.route[0]];
-    const lane = Math.floor(this.rnd() * link.lanes);
-    const v = this.placeVehicle(r.kind, r.route, 0, lane, 0, 0.75);
+    // (Pulling out from a building: from the kerb, slowly.)
+    const lane = r.atPlace ? 0 : Math.floor(this.rnd() * link.lanes);
+    const v = this.placeVehicle(r.kind, r.route, 0, lane, r.s, r.atPlace ? 0.25 : 0.75);
     if (v) this.counters.spawned++;
     return v;
   }
@@ -2110,7 +2245,7 @@ export class TrafficEngine {
     this.unhold(v);
     v.look = null; v.skew = 0; v.nudge = 0;
     if (!keepRoute || v.ri >= v.route.length - 1) {
-      v.route = this.routeFrom(v.link) ?? [v.link];
+      v.route = this.routeFrom(v.link, v.kind) ?? [v.link];
       v.ri = 0;
     }
     v.wait = 0;
@@ -2136,7 +2271,7 @@ export class TrafficEngine {
       if (this.router.isClosed(base)) continue;
       const keep = v.route.slice(0, v.onPath ? v.ri + 1 : v.ri);
       const dest = v.route[v.route.length - 1];
-      const r = (dest !== link ? this.router.route(base, dest) : null) ?? this.routeFrom(base);
+      const r = (dest !== link ? this.router.route(base, dest) : null) ?? this.routeFrom(base, v.kind);
       if (!r || r.includes(link)) continue; // no other way: it joins the queue
       if (!v.onPath && v.committed && v.next >= 0) { this.pathReserve[v.next]--; v.committed = false; }
       v.route = [...keep, ...r];
@@ -2200,6 +2335,7 @@ export class TrafficEngine {
     for (let k = 0; k < 8; k++) {
       const x = this.exits[pickWeighted(this.exitW, this.exitTotal, this.rnd)];
       if (x === undefined) return null;
+      if (this.buildingTrips && !this.exitSet.has(x)) continue; // out of the area, not to a building
       const r = this.router.routeAny(from, x);
       if (r) return r;
     }

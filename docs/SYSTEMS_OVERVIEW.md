@@ -10,8 +10,8 @@ do next. Measurements are from this review unless marked otherwise.
 | | |
 |---|---|
 | Code | ~18,100 lines of TypeScript / TSX / CSS in 90 files (React 19, MapLibre GL 6, Zustand 5, Vite 8) |
-| Unit tests | 181, all passing (20 files, ~8 s) |
-| End-to-end checks | 167 in a real browser on real map data, all passing (Phase 2: 43, Phase 3: 44, Phase 4: 80) |
+| Unit tests | 205, all passing (22 files, ~8 s) |
+| End-to-end checks | 180 in a real browser on real map data, all passing (Phase 2: 43, Phase 3: 44, Phase 4: 80, fixes before Phase 5: 13) |
 | Type check | clean |
 | Dependencies | 6 runtime; `npm audit`: 0 vulnerabilities; all within a patch release of latest |
 | Bundle | 1.5 MB app script (mostly MapLibre) + 0.5 MB MapLibre worker + 0.17 MB traffic worker |
@@ -61,7 +61,10 @@ real-road edits can exceed it (the error is handled; the file always works).
 
 **What it does.** Draw (dot to dot or free draw), Select, Edit (drag / insert
 / delete points, move roads and junctions), Remove (whole road, section, brush;
-real roads too), Junction, Bridge. Ends snap to roads and junctions; crossings
+real roads too), Junction, Roundabout, Bridge. Select also picks real roads,
+which can be **upgraded** to a designed road in their place (then given another
+class, lanes or a second carriageway); one-way roads can be reversed, and the
+**Link road** type makes one-way connectors. Ends snap to roads and junctions; crossings
 can bridge, tunnel, join or be ignored; drawing onto a dual carriageway joins
 one or both carriageways.
 
@@ -109,8 +112,11 @@ timings** (stages, green per road, all-red, cycle shown).
   as give-way** (the test area has 4,629 junctions and no signals). Only
   junctions the player marks as signals get lights.
 - No red + amber phase before green, and no filter arrows or pedestrian stages.
-- Roundabouts don't yet join every road that runs through them (backlog #22),
-  and there is no standalone roundabout tool or bridge-level roundabout (#25).
+- ~~Roundabouts don't join every road that runs through them (#22); no
+  standalone or bridge-level roundabout (#25)~~: fixed. A road through a
+  roundabout becomes two arms; the **R’bout** tool places a roundabout with no
+  roads, on the ground or **overhead** (on a bridge over the road beneath, for
+  grade-separated interchanges), and roads drawn onto the ring snap to it.
 
 ## 6. Traffic simulation
 
@@ -124,7 +130,12 @@ links, 14,853 movements), run in the worker on each design change.
 ### Engine (`sim/engine/`)
 Intelligent Driver Model car-following, gap acceptance, zip merging, signals,
 roundabout priority, lane changes (including making room for merging traffic
-and overtaking on single carriageways), shortest-time routing. Deterministic
+and overtaking on single carriageways), shortest-time routing. Trips start and
+end at the buildings in the tiles (`sim/engine/demand.ts`): each building is a
+place sized by floor area, given to the road it fronts onto; shops, industrial
+and commercial land, hospitals and the like take deliveries, and only vans and
+lorries go there for work; through traffic joins and leaves only on motorways,
+trunk roads, dual carriageways and one-way primary roads at the area's edge. Deterministic
 for a seed. Safety rules are tested every step: no overlaps, no conflicting
 movements at once, no entering on red, no speeding.
 
@@ -163,17 +174,29 @@ The number on the road now levels off: at normal density it holds at about
 between about 3,000 and 3,500 with no upward trend. More trips finish than
 before (+55 % at normal density) because the network is no longer clogged. The
 trips put off show that this area's demand is above what its unsignalled real
-junctions can carry; trips from buildings with proper peak profiles (#30), and
-signals at big real junctions, would let more of it through.
+junctions can carry; peak profiles and signals at big real junctions would let
+more of it through.
+
+**Trips from buildings (#30).** On the 2 × 2 test tiles (7,878 buildings, 701
+taking deliveries; 1,519 road links with frontages) building trips settle just
+as road-end trips do. Over two seeds and 20 simulated minutes at normal
+density, 4–5 vehicles were removed as stuck with buildings against 8–12 with
+road ends, at 21–23 mph against 22–24 mph. Building the engine takes about
+twice as long (about 120 ms against 60 ms); stepping is unchanged. Drivers now
+also wait at the line when the short stretch beyond a junction is held by a
+vehicle about to stop at the next junction (a 6 m link between two staggered
+junctions used to lock up).
 
 ### Known issues (traffic)
 - ~~Gridlock on long runs over large areas~~: fixed (above).
 - Vehicles at slip-road give-way lines on very short links can overlap the
   main lane visually. Low.
-- Roundabout entry joints: some vehicles turn right, then swing left round
-  the ring (#33). Medium (visual).
-- Trips start and end at road ends weighted by road class, not at buildings,
-  and through traffic isn't limited to long dual carriageways and motorways (#30).
+- ~~Roundabout entry joints: some vehicles turn right, then swing left round
+  the ring (#33)~~: fixed.
+- ~~Trips start and end at road ends, not at buildings (#30)~~: fixed. No
+  peak / off-peak profile yet; the density setting stands in for it.
+- Vehicles pull in to a building at the kerb and vanish; there are no drives
+  or car parks in the tiles to turn into. Low (visual).
 
 ## 7. Events
 
@@ -236,13 +259,13 @@ access (reading the vehicle ahead), not arithmetic.
 
 | # | Item | Status |
 |---|---|---|
-| 22 | Roundabouts join every road that runs through them | open |
-| 23 | One-way direction flip; one-way dual-carriageway connectors | open |
-| 24 | Upgrade real roads (class, lanes, dual) | open |
-| 25 | Standalone roundabout tool; bridge-level roundabouts | open |
-| 30 | Trips from buildings; through traffic only on long main roads | open |
+| 22 | Roundabouts join every road that runs through them | **done** |
+| 23 | One-way direction flip; one-way dual-carriageway connectors | **done** |
+| 24 | Upgrade real roads (class, lanes, dual) | **done** |
+| 25 | Standalone roundabout tool; bridge-level roundabouts | **done** |
+| 30 | Trips from buildings; through traffic only on long main roads | **done** |
 | 31 | Emergency vehicles from real stations; air ambulance; police helicopter | **done** (Stages 9–13) |
-| 33 | Roundabout entry joints (turn right, then swing left) | open |
+| 33 | Roundabout entry joints (turn right, then swing left) | **done** |
 | 44 | UK advance direction sign preview | idea only, not to start until asked |
 | – | Region setting (e.g. Polish roads, driving on the right) | discussed, not started |
 
@@ -252,11 +275,10 @@ In order:
 
 1. ~~Commit the work and push it to a private repository~~: done.
 2. ~~Fix the traffic lock-up~~: done (section 6).
-3. **Roundabout fixes**: entry joints (#33), then joining every road through
-   them (#22).
-4. **Real-road upgrades and one-way tools** (#24, #23), which players will
+3. ~~**Roundabout fixes**~~: done (#33, #22, #25).
+4. ~~**Real-road upgrades and one-way tools** (#24, #23)~~: done; players will
    reach for once they redesign real junctions.
-5. **Trips from buildings** (#30), which makes demand more realistic and also
+5. ~~**Trips from buildings** (#30)~~: done; it makes demand more realistic and also
    helps with step 2.
 6. **Split `engine.ts`** before the next large traffic feature.
 7. Then the roadmap: Phase 5 lane-level rendering, Phase 6 interchanges, and

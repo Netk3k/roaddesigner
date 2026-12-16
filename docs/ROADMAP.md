@@ -80,8 +80,13 @@ state of every system after Phase 4, see [SYSTEMS_OVERVIEW.md](SYSTEMS_OVERVIEW.
 - [x] Traffic settles to a steady state on long runs over large areas: routes
       follow measured queues and fewer trips are made into a jam (see
       SYSTEMS_OVERVIEW.md, "Traffic health")
-- [ ] Demand from the map itself (buildings, land use) with peak / off-peak
-      profiles; optionally calibrated with DfT counts and ONS population
+- [x] Demand from the map itself: trips start and end at buildings, deliveries
+      at shops and industrial land, through traffic only on main roads
+- [x] Fixes before Phase 5: roundabout entry joints, roads through roundabouts,
+      one-way reverse and link roads, upgrading real roads, a standalone and an
+      overhead (bridge-level) roundabout
+- [ ] Peak / off-peak profiles; optionally calibrated with DfT counts and ONS
+      population
 
 ## Phase 5 – Lane-level rendering
 - Lane markings (edge lines, lane dividers, centre lines) via metric line offsets

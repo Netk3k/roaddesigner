@@ -68,13 +68,14 @@ const jump = async (center, zoom) => {
 };
 
 try {
-  // E2E_ONLY=phase2|phase3|phase4 runs just that part (quick iteration).
-  const only = { phase2, phase3, phase4, fixes }[process.env.E2E_ONLY ?? ''];
-  if (only) {
+  // E2E_ONLY=phase2|phase3|phase4|fixes runs just that part (quick iteration); several: phase4,fixes.
+  const parts = { phase2, phase3, phase4, fixes };
+  const only = (process.env.E2E_ONLY ?? '').split(',').filter((k) => parts[k]).map((k) => parts[k]);
+  if (only.length) {
     await page.goto(`${BASE}/#16/52.5861/-1.8407`);
     await page.waitForSelector('[data-testid=map][data-ready=true]', { timeout: 30000 });
     await waitIdle();
-    await only();
+    for (const part of only) await part();
     throw 'done';
   }
   // ---- 1. Interactive real-world map --------------------------------------
@@ -992,8 +993,11 @@ async function fixes() {
   const j = doc.junctions[0];
   await draw('country', [at(-150, 9), at(150, 9)]); // passes 9 m from the centre, no junction of its own
   await page.click('[data-testid=tool-select]');
+  // (The map may still be drawing the last road: try again once it has.)
+  await waitIdle();
   await clickLL(j.position);
-  await page.waitForSelector('[data-testid=junction-panel]');
+  if (!(await page.locator('[data-testid=junction-panel]').isVisible())) { await page.waitForTimeout(1000); await waitIdle(); await clickLL(j.position); }
+  await page.waitForSelector('[data-testid=junction-panel]', { timeout: 10000 });
   const armsPriority = await page.locator('[data-testid=junction-arm]').count();
   await page.click('[data-testid=junction-control-roundabout]');
   await page.fill('[data-testid=junction-rb-radius]', '20');

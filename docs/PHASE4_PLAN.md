@@ -64,6 +64,9 @@ Rules that keep the simulation separate from road editing:
 * Routing follows measured link times (queues included), drivers on the way
   switch to a clearly quicker route, and fewer trips are made into a jam, so
   traffic settles to a steady state instead of locking up.
+* Trips start and end at the buildings on the map (sized by floor area); vans
+  and lorries only at shops, industrial and commercial sites; through traffic
+  only on motorways, trunk roads and dual carriageways at the edge of the area.
 * Vehicle types: car, van, bus, lorry (true-size, class-dependent mix).
 
 ### Visualisation levels

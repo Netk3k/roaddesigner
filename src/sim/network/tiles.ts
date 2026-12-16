@@ -48,16 +48,28 @@ export interface TileStation {
 export interface DecodedTile {
   roads: TileRoad[];
   stations: TileStation[];
-  /** Building outlines (rings in lon/lat), for finding open ground (a helicopter landing site). */
+  /** Building outlines (rings in lon/lat): where trips start and end; open ground for a helicopter. */
   buildings: LngLat[][];
+  /** Industrial, commercial and retail areas (rings): their buildings take deliveries. */
+  goodsAreas: LngLat[][];
+  /** Shops, hospitals, pubs, filling stations…: buildings next to them take deliveries. */
+  goodsPoints: LngLat[];
 }
+
+/** Land use whose buildings take deliveries (OpenMapTiles `landuse` classes). */
+const GOODS_LANDUSE = new Set(['industrial', 'commercial', 'retail', 'railway', 'hospital']);
+/** Places that take deliveries (OpenMapTiles `poi` classes). */
+const GOODS_POI = new Set([
+  'hospital', 'shop', 'grocery', 'clothing_store', 'alcohol_shop', 'hardware', 'furniture', 'garden_centre', 'fuel', 'car',
+  'restaurant', 'fast_food', 'cafe', 'beer', 'bar', 'pharmacy', 'bakery', 'butcher', 'department_store', 'warehouse',
+]);
 
 const readTile = (data: ArrayBuffer | Uint8Array) => new VectorTile(new PbfReader(data instanceof Uint8Array ? data : new Uint8Array(data)));
 
 /** Decode a z14 tile's roads and emergency stations. */
 export function decodeTile(data: ArrayBuffer | Uint8Array, tile: TileKey, z = SIM_TILE_ZOOM): DecodedTile {
   const vt = readTile(data);
-  return { roads: roadsOf(vt, tile, z), stations: stationsOf(vt, tile, z), buildings: buildingsOf(vt, tile, z) };
+  return { roads: roadsOf(vt, tile, z), stations: stationsOf(vt, tile, z), buildings: buildingsOf(vt, tile, z), ...goodsOf(vt, tile, z) };
 }
 
 /** Decode the `transportation` layer of a z14 tile. */
@@ -84,6 +96,25 @@ function buildingsOf(vt: VectorTile, tile: TileKey, z: number): LngLat[][] {
     for (const ring of f.loadGeometry()) if (ring.length >= 3) out.push(ring.map((p) => tileToLngLat(tile.x, tile.y, p.x, p.y, f.extent, z)));
   }
   return out;
+}
+
+function goodsOf(vt: VectorTile, tile: TileKey, z: number): Pick<DecodedTile, 'goodsAreas' | 'goodsPoints'> {
+  const goodsAreas: LngLat[][] = [], goodsPoints: LngLat[] = [];
+  const lu = vt.layers.landuse;
+  for (let i = 0; i < (lu?.length ?? 0); i++) {
+    const f = lu!.feature(i);
+    if (f.type !== 3 || !GOODS_LANDUSE.has(String(f.properties.class))) continue;
+    for (const ring of f.loadGeometry()) if (ring.length >= 3) goodsAreas.push(ring.map((p) => tileToLngLat(tile.x, tile.y, p.x, p.y, f.extent, z)));
+  }
+  const poi = vt.layers.poi;
+  for (let i = 0; i < (poi?.length ?? 0); i++) {
+    const f = poi!.feature(i);
+    if (f.type !== 1 || !GOODS_POI.has(String(f.properties.class))) continue;
+    const pt = f.loadGeometry()[0]?.[0];
+    if (!pt || pt.x < 0 || pt.y < 0 || pt.x > f.extent || pt.y > f.extent) continue;
+    goodsPoints.push(tileToLngLat(tile.x, tile.y, pt.x, pt.y, f.extent, z));
+  }
+  return { goodsAreas, goodsPoints };
 }
 
 function stationsOf(vt: VectorTile, tile: TileKey, z: number): TileStation[] {
