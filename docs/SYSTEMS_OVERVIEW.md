@@ -10,7 +10,7 @@ do next. Measurements are from this review unless marked otherwise.
 | | |
 |---|---|
 | Code | ~20,900 lines of TypeScript / TSX / CSS in 101 files (React 19, MapLibre GL 6, Zustand 5, Vite 8) |
-| Unit tests | 261, all passing (29 files, ~10 s) |
+| Unit tests | 262, all passing (29 files, ~10 s) |
 | End-to-end checks | 212 in a real browser on real map data, all passing (Phase 2: 43, Phase 3: 44, Phase 4: 80, fixes before Phase 5: 14, Phase 5: 31) |
 | Type check | clean |
 | Dependencies | 6 runtime; `npm audit`: 0 vulnerabilities; all within a patch release of latest |
@@ -294,6 +294,36 @@ under 1 % of its time in the app's own code (the vehicles are one instanced
 draw; the status display is throttled). In this test environment's
 software-rendered browser the frame rate is set by the renderer, so frame
 rates there say little about a real GPU.
+
+**Smooth traffic (after the large-design pass).** That last point hid the
+real cost. Drawn inside the map, the vehicles made MapLibre redraw the whole
+map, about 140 layers and 480–560 draw calls, on every display frame for as
+long as traffic ran. That was 3–6 ms of script per frame here before any GPU
+work, so on an ordinary laptop the app ran flat out just to move the cars.
+Vehicles now have their own WebGL canvas over the map: moving them redraws
+only the vehicles (one draw call), and the map redraws only when the view or
+the roads change. A tiny invisible layer in the map passes the camera to the
+vehicle canvas each time the map draws, so the two stay in step while panning
+and zooming. Bridges still hide what passes beneath: the worker flags vehicles
+under a deck from the traffic network's bridge stretches (`sim/network/decks.ts`,
+a grid lookup per vehicle) and those, like vehicles in tunnels, aren't drawn.
+Two other sources of redraws were cut:
+
+- Signal heads: the junction geometry was rebuilt and the whole layer
+  re-uploaded for every lamp change (5–18 times a second on a design with
+  many signal junctions). Head positions are now worked out once per edit, only
+  the changed heads are sent, lamps change at most 5 times a second, and changes
+  off screen or below the zoom where heads show wait until the view reaches them.
+- Density colours wait while the density lines are hidden (vehicles-only zooms).
+
+| Measured (live traffic, view still, software renderer) | Before | After |
+|---|---|---|
+| Map redraws per second, real town, zoom 16 | every frame (~8/s, renderer-bound) | ~1 (density colour updates) |
+| Same, 378-road design with 1,250 vehicles, zoom 16 / 17 | every frame | ~2 / ~0–2 |
+| Display frame rate while traffic runs (same renderer, empty design) | ~7 fps | ~54 fps at zoom 16, 60 at 17 (only the occasional map redraw costs a frame) |
+
+Note that the vehicles now draw above place and road names and the editing
+handles, where they used to draw below them.
 
 ## 10. Risks
 

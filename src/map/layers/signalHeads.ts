@@ -1,4 +1,5 @@
-import type { GeoJSONSource, Map as MlMap, SymbolLayerSpecification } from 'maplibre-gl';
+import type { Map as MlMap, SymbolLayerSpecification } from 'maplibre-gl';
+import { DiffedSource } from '../diffSource';
 import { junctionShapesLngLat } from '../../core/network/junctionGeometry';
 import type { DesignDocument } from '../../core/types';
 
@@ -15,6 +16,8 @@ const IMAGE = { off: 'rd-signal-off', red: 'rd-signal-red', amber: 'rd-signal-am
 type Lit = keyof typeof IMAGE;
 
 const RATIO = 2;
+/** Heads are drawn from this zoom in. */
+const SIGNAL_MIN_ZOOM = 15.5;
 const W = 14, H = 34;
 const LAMPS = [
   { y: 8, on: '#ff2a1a', off: '#4a1310' },
@@ -63,7 +66,7 @@ export function signalLayer(): SymbolLayerSpecification {
     id: SIGNAL_LAYER,
     type: 'symbol',
     source: SIGNAL_SOURCE,
-    minzoom: 15.5,
+    minzoom: SIGNAL_MIN_ZOOM,
     layout: {
       'icon-image': ['match', ['get', 'lamp'], 0, IMAGE.red, 1, IMAGE.amber, 2, IMAGE.green, IMAGE.off],
       'icon-size': ['interpolate', ['linear'], ['zoom'], 15.5, 0.45, 17, 0.7, 19, 1.1],
@@ -92,30 +95,80 @@ export function signalHeadFeatures(doc: DesignDocument, lamps: Record<string, nu
   return { type: 'FeatureCollection', features };
 }
 
-/** Keeps the heads in step with the design and with the live lamps. */
+/**
+ * Keeps the heads in step with the design and with the live lamps. The heads'
+ * positions are worked out once per design change; a lamp change then swaps
+ * just that head's feature (one prepared feature per head and lamp), so busy
+ * signal junctions don't rebuild every head on the map several times a second.
+ */
 export class SignalHeads {
   private doc: DesignDocument | null = null;
   private lamps: Record<string, number> | null = null;
+  private heads: GeoJSON.Feature<GeoJSON.Point>[] = [];
+  private variants = new Map<string, GeoJSON.Feature<GeoJSON.Point>>();
+  private readonly out: DiffedSource;
+  /** Lamps written to the map, by head. */
+  private written: Record<string, number> = {};
+  /** Lamps changed off screen (or too far out to see) and not yet written. */
+  private stale = false;
 
   constructor(private readonly map: MlMap) {
     addSignalImages(map);
     map.addSource(SIGNAL_SOURCE, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     map.addLayer(signalLayer());
+    this.out = new DiffedSource(map, SIGNAL_SOURCE);
+    map.on('moveend', () => { if (this.stale) this.write(); });
   }
 
   setDoc(doc: DesignDocument): void {
+    if (doc === this.doc) return;
+    const before = this.doc;
     this.doc = doc;
+    // Heads move only when the junctions or the roads into them do.
+    if (before && before.junctions === doc.junctions && before.roads === doc.roads) return;
+    this.heads = signalHeadFeatures(doc, null).features;
+    this.variants.clear();
     this.write();
   }
 
-  /** Live lamps from the traffic worker, or null when traffic stops. */
+  /**
+   * Live lamps from the traffic worker, or null when traffic stops. Each
+   * write redraws the map, so changes nobody can see (heads off screen, or
+   * zoomed out past where heads show) wait until the view comes to them.
+   */
   setLamps(lamps: Record<string, number> | null): void {
     this.lamps = lamps;
-    this.write();
+    if (!lamps || this.seenChange()) this.write();
+    else this.stale = true;
+  }
+
+  /** Whether a head on screen now shows a different lamp. */
+  private seenChange(): boolean {
+    if (this.map.getZoom() < SIGNAL_MIN_ZOOM) return false;
+    const b = this.map.getBounds();
+    for (const f of this.heads) {
+      const head = f.properties!.head as string;
+      if ((this.lamps?.[head] ?? -1) === (this.written[head] ?? -1)) continue;
+      const [x, y] = f.geometry.coordinates;
+      if (x >= b.getWest() && x <= b.getEast() && y >= b.getSouth() && y <= b.getNorth()) return true;
+    }
+    return false;
   }
 
   private write(): void {
+    this.stale = false;
+    this.written = { ...(this.lamps ?? {}) };
     if (!this.doc) return;
-    this.map.getSource<GeoJSONSource>(SIGNAL_SOURCE)?.setData(signalHeadFeatures(this.doc, this.lamps));
+    this.out.write(this.heads.map((f) => {
+      const head = f.properties!.head as string;
+      const lamp = this.lamps?.[head] ?? -1;
+      const key = `${head}#${lamp}`;
+      let v = this.variants.get(key);
+      if (!v) {
+        v = { type: 'Feature', geometry: f.geometry, properties: { ...f.properties, lamp } };
+        this.variants.set(key, v);
+      }
+      return v;
+    }));
   }
 }

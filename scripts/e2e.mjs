@@ -45,7 +45,7 @@ const waitIdle = () =>
   }));
 const shot = (name) => page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
 const text = (sel) => page.locator(sel).innerText();
-const mapBox = async () => page.locator('[data-testid=map] canvas').boundingBox();
+const mapBox = async () => page.locator('[data-testid=map] canvas.maplibregl-canvas').boundingBox();
 const roadCount = async () => Number((await text('[data-testid=road-count]')).split(' ')[0]);
 const docState = () => page.evaluate(() => {
   const d = window.__roadDesigner.store.getState().history.present;
@@ -1626,7 +1626,8 @@ async function phase4() {
   }, area0, { timeout: 30000 });
   await page.waitForTimeout(4000);
   const area1 = await page.evaluate(() => window.__roadDesigner.controller.traffic.simulatedArea);
-  const inView = await page.evaluate(() => {
+  // A quiet street in view: give the first vehicles a little while to come along.
+  const countInView = () => page.evaluate(() => {
     const ctl = window.__roadDesigner.controller;
     const f = ctl.traffic.layer?.frame;
     if (!f) return 0;
@@ -1639,6 +1640,8 @@ async function phase4() {
     }
     return n;
   });
+  let inView = await countInView();
+  for (let k = 0; k < 20 && !inView; k++) { await page.waitForTimeout(1000); inView = await countInView(); }
   check('Panning away moves the simulated area with the view; traffic keeps running',
     area1[0] <= far[0] && area1[2] >= far[0] && area1[1] <= far[1] && area1[3] >= far[1] && (await status()).time >= tPan && inView > 0,
     `${inView} vehicles in view`);

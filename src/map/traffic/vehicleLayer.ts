@@ -1,11 +1,21 @@
 /**
- * Live traffic vehicles as one MapLibre custom WebGL layer.
+ * Live traffic vehicles, drawn on their own WebGL canvas laid over the map.
  *
  * Every vehicle is one instanced quad (a single draw call for all of them, no
  * DOM elements). The fragment shader draws a small top-down car, van, bus or
  * lorry with windows, a roof and brake lights, oriented along its direction of
  * travel. Poses arrive from the traffic worker ~20 times a second; the layer
  * interpolates between the last two for smooth motion at the display rate.
+ *
+ * Why a canvas of its own: drawn inside the map, every moved vehicle meant
+ * redrawing the whole map (well over a hundred layers of roads, buildings,
+ * markings and labels) on every display frame, which is what made busy
+ * traffic lag. Here moving the vehicles redraws only the vehicles; the map
+ * redraws only when the view or the roads change. A tiny invisible layer in
+ * the map hands over the camera each time the map draws, so the two stay in
+ * step while panning and zooming. Vehicles under a bridge deck are flagged by
+ * the simulation (FLAG_COVERED) and left out, as are those in tunnels, so the
+ * deck still hides them.
  *
  * Positions are metres around an origin, and the origin is folded into the
  * matrix in double precision, so vehicles stay exactly in their lanes even at
@@ -18,17 +28,8 @@ import { AIRCRAFT_SIZE, EMERGENCY_SIZE, PROP_SIZE, VEHICLE_PARAMS } from '../../
 
 import { DEFAULT_TRAFFIC_VIEW, type TrafficView, vehicleAlpha, vehiclesShown } from './visibility';
 
+/** The invisible map layer that hands the camera to the vehicle canvas. */
 export const VEHICLE_LAYER_ID = 'rd-traffic-vehicles';
-/** Vehicles on bridges, drawn above the bridge decks. */
-export const VEHICLE_RAISED_LAYER_ID = 'rd-traffic-vehicles-raised';
-
-/**
- * Which vehicles a layer draws: 'ground' sits below the bridge layers, so
- * vehicles passing under a bridge disappear beneath its deck; 'raised' sits
- * above them and draws only the vehicles on bridges. Vehicles in tunnels are
- * not drawn at all.
- */
-export type VehicleGroup = 'ground' | 'raised';
 
 /** Below this on-screen length vehicles are drawn larger so they stay recognisable. */
 const MIN_CAR_PX = 7;
@@ -39,7 +40,6 @@ uniform mat4 u_matrix;
 uniform float u_t;
 uniform float u_scale;
 uniform vec2 u_sizes[12];
-uniform int u_group;
 in vec2 a_corner;
 in vec3 a_from;
 in vec3 a_to;
@@ -74,9 +74,8 @@ void main() {
     vec2 off = vec2(0.45, -0.45) * float(v_colour % 8);
     v_shoff = vec2(dot(off, d), dot(off, n));
   }
-  // Not in this layer's group (or in a tunnel): collapse the quad off screen.
-  int raised = (v_flags & 2) != 0 ? 1 : 0;
-  if ((v_flags & 4) != 0 || raised != u_group) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  // In a tunnel or beneath a bridge deck: collapse the quad off screen.
+  if ((v_flags & (4 | 128)) != 0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 }`;
 
 const FRAG = `#version 300 es
@@ -297,32 +296,62 @@ export interface VehicleFrame {
   interval: number;
 }
 
-export class VehicleLayer implements CustomLayerInterface {
-  readonly id: string;
-  readonly type = 'custom' as const;
-  readonly renderingMode = '2d' as const;
-  private map: MlMap | null = null;
+export class VehicleLayer {
+  private readonly canvas: HTMLCanvasElement;
   private gl: WebGL2RenderingContext | null = null;
   private program: WebGLProgram | null = null;
   private vao: WebGLVertexArrayObject | null = null;
   private instances: WebGLBuffer | null = null;
-  private corners: WebGLBuffer | null = null;
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
-  private frame: VehicleFrame | null = null;
+  /** The latest poses from the worker (read by the end-to-end tests). */
+  frame: VehicleFrame | null = null;
   private frameAt = 0;
   private uploaded = true;
-  /** When true the layer keeps asking for frames (vehicles are moving). */
-  animating = true;
+  /** The map's camera at its last draw (world pixels → clip space). */
+  private matrix: ArrayLike<number> | null = null;
+  private raf = 0;
   /** Traffic Visualisation settings: when the sprites show and how strongly. */
   view: TrafficView = DEFAULT_TRAFFIC_VIEW;
+  /** The map layer that passes the camera over each time the map draws. */
+  readonly cameraLayer: CustomLayerInterface;
 
-  constructor(readonly group: VehicleGroup = 'ground') {
-    this.id = group === 'raised' ? VEHICLE_RAISED_LAYER_ID : VEHICLE_LAYER_ID;
+  constructor(private readonly map: MlMap) {
+    this.canvas = document.createElement('canvas');
+    this.canvas.className = 'rd-vehicle-canvas';
+    this.canvas.setAttribute('aria-hidden', 'true');
+    Object.assign(this.canvas.style, { position: 'absolute', left: '0', top: '0', pointerEvents: 'none' });
+    map.getCanvas().after(this.canvas);
+    const self = this;
+    this.cameraLayer = {
+      id: VEHICLE_LAYER_ID,
+      type: 'custom',
+      renderingMode: '2d',
+      render(_gl: WebGLRenderingContext | WebGL2RenderingContext, args: CustomRenderMethodInput) {
+        self.matrix = Float64Array.from(args.modelViewProjectionMatrix as ArrayLike<number>);
+        self.draw();
+      },
+    };
+    this.init();
+  }
+
+  /** Take the canvas off the map (the controller removes the camera layer). */
+  destroy(): void {
+    cancelAnimationFrame(this.raf);
+    this.raf = 0;
+    const gl = this.gl;
+    if (gl && !gl.isContextLost()) {
+      gl.deleteBuffer(this.instances);
+      gl.deleteVertexArray(this.vao);
+      gl.deleteProgram(this.program);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+    this.gl = null;
+    this.canvas.remove();
   }
 
   setView(view: TrafficView): void {
     this.view = view;
-    this.map?.triggerRepaint();
+    this.draw();
   }
 
   /** Show a new set of poses (from the worker). */
@@ -330,17 +359,30 @@ export class VehicleLayer implements CustomLayerInterface {
     this.frame = f;
     this.frameAt = performance.now();
     this.uploaded = false;
-    // Repaint only when the sprites can be seen; zoomed out, a frame changes nothing on screen.
-    if (this.map && vehiclesShown(this.view, this.map.getZoom())) this.map.triggerRepaint();
+    // Animate only while the sprites can be seen; zoomed out, a frame changes nothing on screen.
+    if (vehiclesShown(this.view, this.map.getZoom())) this.animate();
+    else this.draw();
   }
 
   clear(): void {
     this.frame = null;
-    this.map?.triggerRepaint();
+    this.draw();
   }
 
-  onAdd(map: MlMap, gl: WebGL2RenderingContext): void {
-    this.map = map;
+  /** Redraw every display frame until the vehicles reach the latest poses. */
+  private animate(): void {
+    if (this.raf) return;
+    const step = () => {
+      this.raf = 0;
+      const t = this.draw();
+      if (t < 1) this.raf = requestAnimationFrame(step);
+    };
+    this.raf = requestAnimationFrame(step);
+  }
+
+  private init(): void {
+    const gl = this.canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false });
+    if (!gl) throw new Error('WebGL 2 is not available for the traffic layer');
     this.gl = gl;
     const program = gl.createProgram()!;
     for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, FRAG]] as const) {
@@ -353,12 +395,12 @@ export class VehicleLayer implements CustomLayerInterface {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(`vehicle program: ${gl.getProgramInfoLog(program)}`);
     this.program = program;
-    for (const u of ['u_matrix', 'u_t', 'u_scale', 'u_sizes', 'u_alpha', 'u_palette', 'u_group', 'u_clock']) this.uniforms[u] = gl.getUniformLocation(program, u);
+    for (const u of ['u_matrix', 'u_t', 'u_scale', 'u_sizes', 'u_alpha', 'u_palette', 'u_clock']) this.uniforms[u] = gl.getUniformLocation(program, u);
 
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
-    this.corners = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.corners);
+    const corners = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, corners);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5]), gl.STATIC_DRAW);
     const aCorner = gl.getAttribLocation(program, 'a_corner');
     gl.enableVertexAttribArray(aCorner);
@@ -373,31 +415,44 @@ export class VehicleLayer implements CustomLayerInterface {
       gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, stride, offset * 4);
       gl.vertexAttribDivisor(loc, 1);
     }
-    gl.bindVertexArray(null);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.useProgram(program);
+    gl.uniform2fv(this.uniforms.u_sizes, SIZES);
+    gl.uniform3fv(this.uniforms.u_palette, PALETTE);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.clearColor(0, 0, 0, 0);
   }
 
-  onRemove(): void {
+  /** Match the map canvas: same pixels, same place on the page. */
+  private fit(gl: WebGL2RenderingContext): void {
+    const src = this.map.getCanvas();
+    if (this.canvas.width !== src.width || this.canvas.height !== src.height) {
+      this.canvas.width = src.width;
+      this.canvas.height = src.height;
+    }
+    if (this.canvas.style.width !== src.style.width || this.canvas.style.height !== src.style.height) {
+      this.canvas.style.width = src.style.width;
+      this.canvas.style.height = src.style.height;
+    }
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+  }
+
+  /**
+   * Draw the vehicles where they are now, with the map's latest camera.
+   * Returns how far between the last two poses they are (1: arrived).
+   */
+  draw(): number {
     const gl = this.gl;
-    if (!gl) return;
-    gl.deleteBuffer(this.instances);
-    gl.deleteBuffer(this.corners);
-    gl.deleteVertexArray(this.vao);
-    gl.deleteProgram(this.program);
-    this.gl = null;
-    this.map = null;
-  }
-
-  render(gl: WebGL2RenderingContext, args: CustomRenderMethodInput): void {
+    if (!gl || !this.program || gl.isContextLost()) return 1;
+    this.fit(gl);
+    gl.clear(gl.COLOR_BUFFER_BIT);
     const f = this.frame;
-    const map = this.map;
-    if (!f || !f.count || !map || !this.program) return;
-    const zoom = map.getZoom();
+    const m = this.matrix;
+    if (!f || !f.count || !m) return 1;
+    const zoom = this.map.getZoom();
     const alpha = vehicleAlpha(this.view, zoom);
-    if (alpha <= 0) return;
+    if (alpha <= 0) return 1;
 
-    gl.useProgram(this.program);
-    gl.bindVertexArray(this.vao);
     if (!this.uploaded) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
       gl.bufferData(gl.ARRAY_BUFFER, f.data.subarray(0, f.count * FRAME_STRIDE), gl.DYNAMIC_DRAW);
@@ -405,25 +460,17 @@ export class VehicleLayer implements CustomLayerInterface {
     }
     // Matrix: map's MVP (world pixels) × translate(origin) × scale(metres → world pixels, y north).
     // Kept in double precision until the end so vehicles don't jitter at street zooms.
-    const m = args.modelViewProjectionMatrix as ArrayLike<number>;
     const worldSize = 512 * 2 ** zoom;
     const origin: [number, number] = [f.origin[0] * worldSize, f.origin[1] * worldSize];
     gl.uniformMatrix4fv(this.uniforms.u_matrix, false, originMatrix(m, origin, f.unit * worldSize));
     const t = Math.min(1, (performance.now() - this.frameAt) / f.interval);
     gl.uniform1f(this.uniforms.u_t, t);
-    const carPx = VEHICLE_PARAMS.car.length * pixelsPerMetre(zoom, map.getCenter().lat);
+    const carPx = VEHICLE_PARAMS.car.length * pixelsPerMetre(zoom, this.map.getCenter().lat);
     gl.uniform1f(this.uniforms.u_scale, Math.max(1, MIN_CAR_PX / carPx));
-    gl.uniform2fv(this.uniforms.u_sizes, SIZES);
-    gl.uniform3fv(this.uniforms.u_palette, PALETTE);
     gl.uniform1f(this.uniforms.u_alpha, alpha);
-    gl.uniform1i(this.uniforms.u_group, this.group === 'raised' ? 1 : 0);
     gl.uniform1f(this.uniforms.u_clock, (performance.now() / 1000) % 1000);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, f.count);
-    gl.bindVertexArray(null);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
-    if (this.animating && t < 1) map.triggerRepaint();
+    return t;
   }
 }
 

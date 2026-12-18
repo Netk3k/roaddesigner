@@ -8,6 +8,7 @@
 import { createLocalProjection } from '../core/geometry/projection';
 import type { DesignDocument } from '../core/types';
 import { DensityTracker } from './engine/density';
+import { DeckIndex } from './network/decks';
 import { IncidentGenerator, INCIDENTS_OFF, type IncidentSettings } from './events/incidents';
 import { EventManager } from './events/manager';
 import type { TrafficEventDef } from './events/types';
@@ -16,7 +17,7 @@ import { TrafficEngine } from './engine/engine';
 import { buildRoadGraph } from './network/build';
 import { decodeTile, mergeStations, tilesBounds, tilesForBounds, type DecodedTile, type TileKey, type TileRoad, type TileStation } from './network/tiles';
 import type { RoadGraph } from './network/types';
-import { FLAG_BLUE, FLAG_BRAKING, FLAG_FIRE, FLAG_HAZARD, FLAG_RAISED, FLAG_TRIP, FLAG_TUNNEL, FRAME_STRIDE, KIND_INDEX, type DensityLineProps, type FromWorker, type LonLatBox, type ToWorker, type TrafficSettings } from './protocol';
+import { FLAG_BLUE, FLAG_BRAKING, FLAG_COVERED, FLAG_FIRE, FLAG_HAZARD, FLAG_RAISED, FLAG_TRIP, FLAG_TUNNEL, FRAME_STRIDE, KIND_INDEX, type DensityLineProps, type FromWorker, type LonLatBox, type ToWorker, type TrafficSettings } from './protocol';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -24,6 +25,8 @@ const FRAME_MS = 50;
 const tileCache = new Map<string, DecodedTile>();
 
 let engine: TrafficEngine | null = null;
+/** The bridge decks in the area, to hide the vehicles passing beneath them. */
+let decks: DeckIndex | null = null;
 let density: DensityTracker | null = null;
 let lastDensityPost = 0;
 let lastLevels: Uint8Array | null = null;
@@ -50,6 +53,9 @@ const SWEEP_FRAMES = 64;
 /** Approaches into designed signal junctions, and the lamps last sent for their heads. */
 let signalLinks: { link: number; head: string }[] = [];
 let lastSignals = '';
+let lastSignalPost = 0;
+/** Lamps are sent at most this often (ms): each change redraws the map. */
+const SIGNALS_MS = 200;
 /** False while the map is zoomed out past the sprites: skip building poses. */
 let wantVehicles = true;
 /** Something changed since the last frame (always true while running). */
@@ -203,6 +209,7 @@ async function build(fresh: boolean, moved = false): Promise<void> {
       prev = new Map();
     }
     engine = next;
+    decks = new DeckIndex(graph);
     frame = nextFrame;
     signalLinks = graph.links.flatMap((L) => (L.signalHead ? [{ link: L.id, head: L.signalHead }] : []));
     lastSignals = '';
@@ -257,7 +264,7 @@ function step(): void {
   }
   postDensity(now);
   postEvents(now);
-  postSignals();
+  postSignals(now);
   // Paused and nothing changed: the map already shows this frame.
   if (!dirty) return;
   dirty = false;
@@ -272,6 +279,8 @@ function step(): void {
     const v = V[i];
     const pose = engine.poseInto(v);
     const heading = pose[2];
+    const level = engine.levelOf(v);
+    const covered = level >= 0 && decks!.covers(pose[0], pose[1], level);
     const [lng, lat] = toLngLat([pose[0], pose[1]]);
     // Metres east/north of the origin in the Mercator frame (exact on the map).
     const x = (mercX(lng) - origin[0]) / unit;
@@ -281,11 +290,11 @@ function step(): void {
     data[o + 3] = x; data[o + 4] = y; data[o + 5] = heading;
     data[o + 6] = KIND_INDEX[v.look ?? v.kind];
     data[o + 7] = v.id % 8;
-    const level = engine.levelOf(v);
     data[o + 8] = (v.acc < -1.2 || (v.v < 0.5 && v.wait > 0.3) ? FLAG_BRAKING : 0)
       | (level > 0 ? FLAG_RAISED : level < 0 ? FLAG_TUNNEL : 0)
       | (v.held ? (v.look ? FLAG_BLUE : FLAG_HAZARD) : v.siren ? FLAG_BLUE : 0)
-      | (v.trip ? FLAG_TRIP : 0);
+      | (v.trip ? FLAG_TRIP : 0)
+      | (covered ? FLAG_COVERED : 0);
   }
   // Event scene vehicles (on the hard shoulder, recovery trucks): drawn, not traffic.
   for (let j = 0; j < scene.length; j++) {
@@ -298,7 +307,8 @@ function step(): void {
     data[o + 3] = x; data[o + 4] = y; data[o + 5] = sv.heading;
     data[o + 6] = KIND_INDEX[sv.kind];
     data[o + 7] = sv.colour;
-    data[o + 8] = (sv.hazard ? FLAG_HAZARD : 0) | (sv.blue ? FLAG_BLUE : 0) | (sv.fire ? FLAG_FIRE : 0) | (sv.level > 0 ? FLAG_RAISED : sv.level < 0 ? FLAG_TUNNEL : 0);
+    data[o + 8] = (sv.hazard ? FLAG_HAZARD : 0) | (sv.blue ? FLAG_BLUE : 0) | (sv.fire ? FLAG_FIRE : 0) | (sv.level > 0 ? FLAG_RAISED : sv.level < 0 ? FLAG_TUNNEL : 0)
+      | (sv.kind !== 'helicopter' && sv.level >= 0 && decks!.covers(sv.x, sv.y, sv.level) ? FLAG_COVERED : 0);
   }
   if (frameNo % SWEEP_FRAMES === 0) for (const [id, e] of prev) if (e[3] !== frameNo) prev.delete(id);
   post({
@@ -320,8 +330,8 @@ function keep(id: number, x: number, y: number, h: number, last: number, data: F
 }
 
 /** The lamps of the drawn signal heads, when any changed (a head shows the most permissive of its lanes). */
-function postSignals(): void {
-  if (!engine || !signalLinks.length) return;
+function postSignals(now: number): void {
+  if (!engine || !signalLinks.length || now - lastSignalPost < SIGNALS_MS) return;
   const heads: Record<string, number> = {};
   for (const { link, head } of signalLinks) {
     const s = engine.signalOf(link);
@@ -331,6 +341,7 @@ function postSignals(): void {
   const key = JSON.stringify(heads);
   if (key === lastSignals) return;
   lastSignals = key;
+  lastSignalPost = now;
   post({ type: 'signals', heads });
 }
 

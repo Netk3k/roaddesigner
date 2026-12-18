@@ -15,9 +15,8 @@ import { TRAFFIC_OFF, type AppState, type TrafficOptions, useAppStore } from '..
 import type { MapMouseEvent } from 'maplibre-gl';
 import { DensityOverlay, addDensityLayers, applyDensityView, removeDensityLayers } from './densityLayer';
 import { addEventLayers, removeEventLayers, roadNameAt, setEventMarkers } from './eventLayer';
-import { osmLayerId, rdLayerId } from '../layers/network';
-import { VEHICLE_LAYER_ID, VEHICLE_RAISED_LAYER_ID, VehicleLayer } from './vehicleLayer';
-import { linesOnly, vehiclesShown } from './visibility';
+import { VEHICLE_LAYER_ID, VehicleLayer } from './vehicleLayer';
+import { linesOnly, linesShown, vehiclesShown } from './visibility';
 import { keepInside } from './area';
 
 /** Width of one z14 tile in degrees of longitude (the simulation's tile size). */
@@ -38,10 +37,8 @@ const MINOR_CLASSES = new Set(['minor', 'unclassified', 'residential', 'service'
 
 export class TrafficController {
   private worker: Worker | null = null;
-  /** Vehicles at ground level (below the bridge decks). */
+  /** The vehicles, on their own canvas over the map. */
   private layer: VehicleLayer | null = null;
-  /** Vehicles on bridges (above the decks). */
-  private raised: VehicleLayer | null = null;
   private density: DensityOverlay | null = null;
   private area: LonLatBox | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -95,8 +92,8 @@ export class TrafficController {
     if (!this.worker) return;
     if (s.trafficView !== prev.trafficView) {
       applyDensityView(this.map, s.trafficView);
+      this.density?.refresh();
       this.layer?.setView(s.trafficView);
-      this.raised?.setView(s.trafficView);
       this.onZoom();
       this.onMoveEnd();
     }
@@ -130,16 +127,13 @@ export class TrafficController {
     this.worker.onerror = (e) => {
       this.setStatus({ ...TRAFFIC_OFF, state: 'error', message: e.message || 'The traffic simulation stopped unexpectedly.' });
     };
-    // Density lines first, then vehicles above them; both under the labels.
+    // Density lines above the roads, under the labels; vehicles on their own canvas over the map.
     const s = this.store.getState();
     addDensityLayers(this.map, this.beforeId(), s.trafficView);
-    this.density = new DensityOverlay(this.map);
-    this.layer = new VehicleLayer('ground');
+    this.density = new DensityOverlay(this.map, () => linesShown(this.store.getState().trafficView, this.map.getZoom()));
+    this.layer = new VehicleLayer(this.map);
     this.layer.view = s.trafficView;
-    this.map.addLayer(this.layer, this.bridgesId() ?? this.beforeId());
-    this.raised = new VehicleLayer('raised');
-    this.raised.view = s.trafficView;
-    this.map.addLayer(this.raised, this.beforeId());
+    this.map.addLayer(this.layer.cameraLayer);
     addEventLayers(this.map);
     setEventMarkers(this.map, s.events, s.eventStatus, s.placingFrom?.at);
     this.setStatus({ ...TRAFFIC_OFF, state: 'loading' });
@@ -156,9 +150,9 @@ export class TrafficController {
     this.moveTimer = null;
     this.worker?.terminate();
     this.worker = null;
-    for (const id of [VEHICLE_LAYER_ID, VEHICLE_RAISED_LAYER_ID]) if (this.map.getLayer(id)) this.map.removeLayer(id);
+    if (this.map.getLayer(VEHICLE_LAYER_ID)) this.map.removeLayer(VEHICLE_LAYER_ID);
+    this.layer?.destroy();
     this.layer = null;
-    this.raised = null;
     removeDensityLayers(this.map);
     removeEventLayers(this.map);
     this.density = null;
@@ -177,7 +171,6 @@ export class TrafficController {
   private onMessage(m: FromWorker): void {
     if (m.type === 'frame') {
       this.layer?.setFrame(m);
-      this.raised?.setFrame(m);
       const now = performance.now();
       if (now - this.lastStatus > STATUS_MS) {
         this.lastStatus = now;
@@ -230,15 +223,10 @@ export class TrafficController {
     this.store.getState().setTrafficStatus(status);
   }
 
-  /** The lowest bridge layer: ground-level vehicles go below it, under the bridge decks. */
-  private bridgesId(): string | undefined {
-    return [osmLayerId('bridge', 'casing'), rdLayerId('bridge', 'casing')].find((id) => this.map.getLayer(id));
-  }
-
   /**
-   * Vehicles sit above every road (real and designed) but below names,
-   * shields and the editing overlay. In this style the road stack ends where
-   * the first symbol layer begins.
+   * The density lines sit above every road (real and designed) but below
+   * names, shields and the editing overlay. In this style the road stack ends
+   * where the first symbol layer begins.
    */
   private beforeId(): string | undefined {
     return this.map.getStyle().layers.find((l) => l.type === 'symbol')?.id;
@@ -278,6 +266,7 @@ export class TrafficController {
 
   /** Tell the worker when sprites appear or disappear, so it only builds poses that will be drawn. */
   private onZoom = (): void => {
+    this.density?.refresh();
     const show = vehiclesShown(this.store.getState().trafficView, this.map.getZoom());
     if (show === this.showingVehicles || !this.worker) return;
     this.showingVehicles = show;

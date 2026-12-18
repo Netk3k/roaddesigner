@@ -84,7 +84,7 @@ export type FromWorker =
 export const FRAME_STRIDE = 9;
 export const KIND_INDEX = { car: 0, van: 1, bus: 2, lorry: 3, police: 4, ambulance: 5, fire: 6, cone: 7, works: 8, signal: 9, barrier: 10, helicopter: 11 } as const;
 export const FLAG_BRAKING = 1;
-/** On a bridge: drawn above bridge decks. */
+/** On a bridge. */
 export const FLAG_RAISED = 2;
 /** In a tunnel: not drawn. */
 export const FLAG_TUNNEL = 4;
@@ -96,3 +96,5 @@ export const FLAG_BLUE = 16;
 export const FLAG_FIRE = 32;
 /** On a journey for a traffic scenario: outlined so it can be followed. */
 export const FLAG_TRIP = 64;
+/** Beneath a bridge deck: not drawn (the deck hides it, as the map draws it). */
+export const FLAG_COVERED = 128;

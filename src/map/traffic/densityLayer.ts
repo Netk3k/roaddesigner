@@ -68,8 +68,16 @@ export function removeDensityLayers(map: MlMap): void {
 export class DensityOverlay {
   private shown: Uint8Array | null = null;
   private pending: Uint8Array | null = null;
+  /** Levels that arrived while the lines were hidden: applied once they show. */
+  private held: Uint8Array | null = null;
 
-  constructor(private map: MlMap) {}
+  /** `visible`: whether the lines can be seen now (each colour change redraws the map). */
+  constructor(private map: MlMap, private visible: () => boolean = () => true) {}
+
+  /** The lines may have come into view: catch their colours up. */
+  refresh(): void {
+    if (this.held && this.visible()) { const l = this.held; this.held = null; this.setLevels(l); }
+  }
 
   setLines(lines: GeoJSON.FeatureCollection<GeoJSON.LineString, DensityLineProps>): void {
     const src = this.map.getSource(DENSITY_SOURCE) as GeoJSONSource | undefined;
@@ -77,6 +85,7 @@ export class DensityOverlay {
     this.map.removeFeatureState({ source: DENSITY_SOURCE });
     src.setData(lines);
     this.shown = new Uint8Array(lines.features.length);
+    this.held = null;
     // Colours that arrived before the lines are applied now.
     if (this.pending && this.pending.length === this.shown.length) this.setLevels(this.pending);
     this.pending = null;
@@ -84,6 +93,8 @@ export class DensityOverlay {
 
   setLevels(levels: Uint8Array): void {
     if (!this.shown || this.shown.length !== levels.length) { this.pending = levels; return; }
+    if (!this.visible()) { this.held = levels; return; }
+    this.held = null;
     for (let i = 0; i < levels.length; i++) {
       if (levels[i] === this.shown[i]) continue;
       this.shown[i] = levels[i];
@@ -91,6 +102,6 @@ export class DensityOverlay {
     }
   }
 
-  /** Current level of a link (for tests and inspection). */
-  levelOf(link: number): number { return this.shown?.[link] ?? 0; }
+  /** Latest level of a link (for tests and inspection; shown as soon as the lines are). */
+  levelOf(link: number): number { return (this.held ?? this.shown)?.[link] ?? 0; }
 }

@@ -384,7 +384,7 @@ Traffic is a separate, optional feature that only *reads* the design. See
 | Road graph | `sim/network/` | Builds directed links (one per carriageway, with lanes), lane-to-lane connector paths through junctions, conflicts between paths, priority, signal phases and roundabout rings from the z14 vector tiles plus the design document |
 | Engine | `sim/engine/` | Intelligent Driver Model car-following, junction entry (signals, give way, gap acceptance, zip merging), lane changes, demand from the buildings on the map (or between road ends) and shortest-time routing over destination trees. Deterministic for a seed; 10 steps per simulated second |
 | Worker | `sim/worker.ts` | Runs the engine off the main thread: fetches tiles, rebuilds on design or area changes (carrying vehicles over), streams 20 frames per second as one transferable `Float32Array` (`sim/protocol.ts`) |
-| Renderer | `map/traffic/vehicleLayer.ts` | One MapLibre custom WebGL layer: all vehicles in a single instanced draw call, shaped in the fragment shader, interpolated between frames; no DOM element or map feature per vehicle |
+| Renderer | `map/traffic/vehicleLayer.ts` | A WebGL canvas of its own over the map: all vehicles in a single instanced draw call, shaped in the fragment shader, interpolated between frames; no DOM element or map feature per vehicle. A tiny invisible custom layer (`rd-traffic-vehicles`) hands it the map's camera each time the map draws; between map draws it animates on its own, so traffic never makes the map redraw |
 | Density overlay | `sim/engine/density.ts`, `map/traffic/densityLayer.ts` | Congestion level 0–4 per link (speed ratio, occupancy, queues, smoothed); a MapLibre line layer per direction, coloured by feature state, fading out as the vehicles fade in |
 | Controller | `map/traffic/TrafficController.ts` | Starts / stops the worker, sends settings and design changes, moves the simulated area with the view, publishes status to the store |
 | Controls | `ui/TrafficPanel.tsx`, `traffic` slice of the store | On/off, pause, speed, density. Runtime-only state, never saved with a project |
@@ -556,13 +556,16 @@ counted where its head is about to stop at its own junction, so two short
 links between staggered junctions don't fill with drivers each waiting on the
 other.
 
-Vehicles are drawn by two instances of the vehicle layer. The graph builder
+Vehicles are drawn on their own WebGL canvas laid over the map (see the
+renderer row above), so moving them never redraws the map. The graph builder
 marks where each link runs over a bridge or through a tunnel (`SimLink.levels`,
 sampled against the bridge/tunnel stretches of OSM roads and designed roads'
-structure spans), and the worker flags each vehicle raised or in a tunnel. The
-ground layer sits just below the first bridge layer, so vehicles passing under
-a bridge disappear beneath its deck; the raised layer sits just below the first
-symbol layer and draws only vehicles on bridges, over every road and under
-names and number plates. Vehicles in tunnels are not drawn. Zoomed
+structure spans). From those stretches the worker builds a `DeckIndex`
+(`sim/network/decks.ts`): every raised stretch of link or path, widened to its
+carriageway edges plus 1.5 m, in a 40 m grid. Each frame it flags each vehicle
+raised, in a tunnel, or covered (beneath a deck higher than its own level), and
+the renderer leaves out tunnel and covered vehicles, so a bridge still hides
+the traffic passing under it. The canvas draws above the whole map, labels
+included. Zoomed
 out past the sprites the worker sends statistics only and the map does not
 repaint for traffic.

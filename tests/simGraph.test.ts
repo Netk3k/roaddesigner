@@ -5,6 +5,7 @@ import { cross, sub } from '../src/core/geometry/polyline';
 import { createRoadProperties } from '../src/core/roadPresets';
 import type { DesignDocument, Junction, LngLat, Road } from '../src/core/types';
 import { buildRoadGraph, linkLevel } from '../src/sim/network/build';
+import { DeckIndex } from '../src/sim/network/decks';
 import { junctionArms } from '../src/core/network/junctionGeometry';
 import { reverseRoadInDocument } from '../src/core/network/roadOps';
 
@@ -133,6 +134,21 @@ describe('simulation road graph – designed roads', () => {
     }
     for (const l of linksOf(g, 'under')) expect(l.levels).toBeUndefined();
     for (const l of linksOf(g, 'tun')) expect(linkLevel(l, l.length / 2)).toBe(-1);
+  });
+
+  it('knows where the road beneath a bridge is covered by its deck (to hide vehicles passing under)', () => {
+    const over = road('over', [[-200, 0], [200, 0]], 'a-road');
+    over.structures = [{ id: 'b', kind: 'bridge', from: 170, to: 230 }];
+    const decks = new DeckIndex(build(doc([over, road('under', [[0, -200], [0, 200]], 'country')])));
+    // Beneath the deck, both carriageway halves and the edges.
+    for (const y of [-4, -1, 0, 2, 4]) expect(decks.covers(0, y, 0)).toBe(true);
+    // Clear of it on either side, and along the bridge road away from the bridge.
+    for (const y of [-14, 14, 60]) expect(decks.covers(0, y, 0)).toBe(false);
+    expect(decks.covers(-100, 0, 0)).toBe(false);
+    // Nothing covers a vehicle on the deck itself.
+    expect(decks.covers(0, 0, 1)).toBe(false);
+    // An area with no bridges never covers anything.
+    expect(new DeckIndex(build(doc([road('flat', [[-200, 0], [200, 0]], 'a-road')]))).covers(0, 0, 0)).toBe(false);
   });
 
   it('roads crossing without a junction do not connect', () => {
